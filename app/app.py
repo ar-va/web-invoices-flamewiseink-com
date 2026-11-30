@@ -31,6 +31,7 @@ from flask import (Flask, Response, abort, flash, g, jsonify, redirect,
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
+import backup as K
 import billing as B
 import lifecycle as L
 
@@ -1938,7 +1939,8 @@ def _email_period_invoice(iid):
 
 
 def start_scheduler(interval=600):
-    """Run monthly billing every `interval` seconds in one process (file lock), started per worker."""
+    """Run monthly billing, then the nightly backup if due, every `interval` seconds in one process
+    (file lock), started per worker."""
     import fcntl
     import threading
 
@@ -1961,9 +1963,121 @@ def start_scheduler(interval=600):
                         log.info("Monthly billing created invoices %s", made)
                 except Exception:  # noqa: BLE001
                     log.exception("Monthly billing run failed")
+                try:
+                    with app.app_context():
+                        backup_if_due()
+                except Exception:  # noqa: BLE001
+                    log.exception("Backup check failed")
             time.sleep(interval)
 
     threading.Thread(target=loop, daemon=True, name="monthly-billing").start()
+
+
+# --------------------------------------------------------------------------
+# Backups (backup.py does the work; here: when, and how it went)
+# --------------------------------------------------------------------------
+
+
+def _stamp(key):
+    """A saved backup time as an aware datetime, or None."""
+    try:
+        return datetime.strptime(settings().get(key, ""), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _studio_now():
+    try:
+        return datetime.now(ZoneInfo(os.environ.get("TZ") or "America/Toronto"))
+    except Exception:  # noqa: BLE001 - bad TZ value
+        return datetime.now(ZoneInfo("America/Toronto"))
+
+
+def backup_status():
+    """What the Settings page shows. No secrets."""
+    cfg, problem = K.config_from(os.environ)
+    s_ = settings()
+    return {"ready": bool(cfg), "problem": problem, "bucket": cfg.bucket if cfg else "",
+            "ok_at": s_.get("backup_ok_at", ""), "try_at": s_.get("backup_try_at", ""),
+            "error": s_.get("backup_error", ""), "size": s_.get("backup_size", ""),
+            "stale": K.is_stale(_studio_now(), _stamp("backup_ok_at"))}
+
+
+def _has_invoices():
+    return q("SELECT 1 FROM invoices LIMIT 1", one=True) is not None
+
+
+def backup_if_due():
+    """The nightly check. A brand-new empty install is skipped, so after a NAS loss it can't become the
+    latest backup before the real one is restored."""
+    if not K.config_from(os.environ)[0] or not _has_invoices():
+        return False
+    if not K.is_due(_studio_now(), _stamp("backup_ok_at"), _stamp("backup_try_at")):
+        return False
+    return backup_now()
+
+
+def backup_now():
+    """Make one backup and record how it went. False if it failed, isn't set up or is already running."""
+    import fcntl
+
+    cfg, _problem = K.config_from(os.environ)
+    if not cfg:
+        return False
+    with open(os.path.join(DATA_DIR, "backup.lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        save_settings({"backup_try_at": now_iso()})
+        try:
+            done = K.run(cfg, DATA_DIR, APP_VERSION)
+        except Exception as e:  # noqa: BLE001
+            log.exception("Backup failed")
+            save_settings({"backup_error": (str(e) or type(e).__name__)[:300]})
+            _alert_backup_failed()
+            return False
+        save_settings({"backup_ok_at": now_iso(), "backup_error": "", "backup_size": str(done["size"])})
+        log.info("Backup saved: %s (%s bytes, %s)", done["key"], done["size"], done["rows"])
+        return True
+
+
+def _alert_backup_failed():
+    """Email the admins, at most once a day, and only when there's no recent good backup."""
+    if not smtp_ready() or not K.should_alert(_studio_now(), _stamp("backup_ok_at"), _stamp("backup_alert_at")):
+        return
+    save_settings({"backup_alert_at": now_iso()})
+    s_ = settings()
+    last = localtime(s_.get("backup_ok_at", "")) or "never"
+    body = (f"The nightly backup of the invoices app isn't working.\n\nProblem: {s_.get('backup_error', '')}\n"
+            f"Last good backup: {last}\n\nIt tries again every hour. Details: "
+            f"{BASE_URL or ''}/settings#backups")
+    for r in q("SELECT email FROM users WHERE role='admin' AND active=1"):
+        try:
+            send_email(r["email"], f"Backup problem: {s_['business_name']} invoices", body)
+        except Exception:  # noqa: BLE001
+            log.exception("Backup alert to %s failed", r["email"])
+
+
+def _backup_in_background():
+    try:
+        with app.app_context():
+            backup_now()
+    except Exception:  # noqa: BLE001
+        log.exception("Backup failed")
+
+
+@app.post("/settings/backup-now")
+@login_required("admin")
+def settings_backup_now():
+    import threading
+
+    if not K.config_from(os.environ)[0]:
+        flash("Backups aren't set up yet.", "error")
+    else:
+        threading.Thread(target=_backup_in_background, daemon=True, name="backup-now").start()
+        flash("Backup started. Reload this page in a minute to see how it went.", "ok")
+    return redirect(url_for("settings_page") + "#backups")
 
 
 @app.route("/uploads/<path:name>")
@@ -2038,7 +2152,7 @@ def _settings_context(s_):
     return dict(s=s_, helcim_token=bool(helcim_token()), smtp=smtp_ready(),
                 helcim_source="portainer" if os.environ.get("HELCIM_API_TOKEN", "").strip() else "app",
                 helcim_saved=bool(secret("helcim_token")), smtp_source=smtp_config()["source"],
-                smtp_password_saved=bool(secret("smtp_password")))
+                smtp_password_saved=bool(secret("smtp_password")), backup=backup_status())
 
 
 @app.post("/settings/test-email")

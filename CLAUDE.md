@@ -21,6 +21,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r app/requirements.txt
 python -I -m unittest discover -s tests -p "test_lifecycle.py"
 python -I -m unittest discover -s tests -p "test_billing.py"
+python -I -m unittest discover -s tests -p "test_backup.py"
 python -I tests/test_app.py "$PWD/app" "$(mktemp -d)"
 ```
 
@@ -48,7 +49,8 @@ Only changes under `app/`, `tests/` or the workflow trigger a build. Roll back b
 - `app/app.py` – routes, saving, Helcim (card + bank via HelcimPay.js), email, clients, saved items, monthly billing, sharing, settings.
 - `app/lifecycle.py` – every invoice status, balance and permission rule (pure functions; tests in `tests/test_lifecycle.py`).
 - `app/billing.py` – monthly billing period dates (pure; tests in `tests/test_billing.py`).
-- `app/gunicorn.conf.py` – starts the monthly billing check (every 10 minutes, one process via a file lock).
+- `app/backup.py` – nightly encrypted backups to R2, schedule rules, restore command (no Flask; tests in `tests/test_backup.py`). `BACKUP_…` values come only from Portainer, never the database. Keep old backups readable: never change the `FWBK1` format, add a new one.
+- `app/gunicorn.conf.py` – starts the monthly billing check and the backup check after it (every 10 minutes, one process via a file lock).
 - `app/templates/` – pages; `_doc.html` is the printable invoice; `email_invoice.html/.txt` are the client emails.
 - `app/static/` – `style.css`, `app.js` (bump `?v=` in `base.html` when changing them).
 

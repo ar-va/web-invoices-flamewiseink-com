@@ -757,3 +757,124 @@ assert any(part.get("Content-ID") == "<logo>" for part in m.walk())
 with A.app.app_context():
     A.save_settings({"logo": "", "smtp_host": ""})
 print("INVOICE EMAIL TESTS PASSED")
+
+# --- backups: Settings page, recording results, alerts, scheduler (backup.py itself: test_backup.py) ---
+BK = {"BACKUP_R2_ENDPOINT": "https://abc.r2.cloudflarestorage.com", "BACKUP_R2_BUCKET": "flamewise-backups",
+      "BACKUP_R2_ACCESS_KEY_ID": "bk-key-id", "BACKUP_R2_SECRET_ACCESS_KEY": "bk-secret", "BACKUP_PASSPHRASE": "a long enough passphrase"}
+for k_ in BK:
+    os.environ.pop(k_, None)
+TOK = csrf(get("/"))
+def bk_state(**vals):
+    with A.app.app_context():
+        A.save_settings({f"backup_{k}": v for k, v in vals.items()})
+def bk_run(**patch):
+    with A.app.app_context(), mock.patch.object(A.K, "run", **patch) as run:
+        return A.backup_now(), run
+ago = lambda **kw: (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(**kw)).strftime("%Y-%m-%d %H:%M:%S")
+# not set up: nothing runs
+assert "not set up" in get("/settings").split('id="backups"')[1].split("</section>")[0]
+with A.app.app_context(), mock.patch.object(A.K, "run") as run:
+    assert A.backup_if_due() is False and A.backup_now() is False and not run.called
+post("/settings/backup-now", {})
+assert "set up yet" in get("/settings")
+# half set up: says which value is missing
+os.environ.update(BK); os.environ.pop("BACKUP_PASSPHRASE")
+assert "Missing in Portainer: BACKUP_PASSPHRASE" in get("/settings")
+os.environ.update(BK)
+assert "no backup yet" in get("/settings")
+# an empty install never backs itself up on its own
+with A.app.app_context(), mock.patch.object(A.K, "run") as run, mock.patch.object(A, "_has_invoices", return_value=False):
+    assert A.backup_if_due() is False and not run.called
+# a good backup is recorded, and isn't due again
+with A.app.app_context(), mock.patch.object(A.K, "run", return_value={"key": "nightly/x", "size": 2048, "rows": {}}) as run:
+    assert A.backup_if_due() is True and run.call_count == 1
+    assert A.backup_if_due() is False and run.call_count == 1
+sp = get("/settings")
+assert "working" in sp and "2.0 KB" in sp and "flamewise-backups" in sp
+assert not any(BK[k_] in sp for k_ in ("BACKUP_R2_ACCESS_KEY_ID", "BACKUP_R2_SECRET_ACCESS_KEY", "BACKUP_PASSPHRASE"))
+# saving the Settings form keeps the backup record
+post("/settings", base)
+assert "2.0 KB" in get("/settings")
+# a failure right after a good backup: shown, no email
+CaptureSMTP.msgs.clear()
+with A.app.app_context():
+    A.save_settings({"smtp_host": "smtp.example.com", "smtp_from": "team@flamewise.ca"})
+with mock.patch.object(A.smtplib, "SMTP_SSL", CaptureSMTP):
+    assert bk_run(side_effect=A.K.BackupError("R2 refused the request: AccessDenied (403)"))[0] is False
+sp = get("/settings").split('id="backups"')[1].split("</section>")[0]
+assert "AccessDenied (403)" in sp and "trying again" in sp and ">working<" not in sp and not CaptureSMTP.msgs
+# no good backup for over a day: admins are emailed once, not every hour
+bk_state(ok_at=ago(hours=40))
+with mock.patch.object(A.smtplib, "SMTP_SSL", CaptureSMTP):
+    for _ in range(3):
+        bk_run(side_effect=A.K.BackupError("R2 refused the request: AccessDenied (403)"))
+with A.app.app_context():
+    admins = [r["email"] for r in A.q("SELECT email FROM users WHERE role='admin' AND active=1")]
+assert sorted(m["To"] for m in CaptureSMTP.msgs) == sorted(admins) and admins
+assert "AccessDenied" in CaptureSMTP.msgs[0].get_content() and "/settings#backups" in CaptureSMTP.msgs[0].get_content()
+assert "overdue" in get("/settings").split('id="backups"')[1].split("</section>")[0]
+# broken email can't break the backup run
+bk_state(alert_at="")
+with mock.patch.object(A.smtplib, "SMTP_SSL", side_effect=OSError("smtp down")):
+    assert bk_run(side_effect=A.K.BackupError("x"))[0] is False
+# only one backup at a time
+import fcntl
+with open(os.path.join(A.DATA_DIR, "backup.lock"), "w") as held:
+    fcntl.flock(held, fcntl.LOCK_EX)
+    ok_, run = bk_run(return_value={"key": "k", "size": 1, "rows": {}})
+assert ok_ is False and not run.called
+# Back up now: starts in the background; Admin only
+with mock.patch("threading.Thread") as thread:
+    post("/settings/backup-now", {})
+assert thread.call_args.kwargs["target"] is A._backup_in_background and thread.return_value.start.called
+with mock.patch.object(A.K, "run", return_value={"key": "nightly/y", "size": 4096, "rows": {}}):
+    A._backup_in_background()
+assert "4.0 KB" in get("/settings") and "failed:" not in get("/settings").split('id="backups"')[1].split("</section>")[0]
+assert A.app.test_client().post("/settings/backup-now", data={}).status_code == 400
+anon_c = A.app.test_client()
+with anon_c.session_transaction() as s_:
+    s_["_csrf"] = "t"
+r = anon_c.post("/settings/backup-now", data={"_csrf": "t"})
+assert r.status_code == 302 and "/login" in r.headers["Location"]
+with A.app.app_context():
+    A.x("INSERT INTO users(email,name,password_hash,role,created_at) VALUES(?,?,?,?,?)",
+        ("bk-mgr@x.ca", "Mgr", A.generate_password_hash("manager-pass-1"), "manager", A.now_iso()))
+mgr_c = A.app.test_client()
+mt = csrf(mgr_c.get("/login").get_data(as_text=True))
+assert mgr_c.post("/login", data={"_csrf": mt, "email": "bk-mgr@x.ca", "password": "manager-pass-1"}).status_code == 302
+mt = csrf(mgr_c.get("/").get_data(as_text=True))
+with mock.patch("threading.Thread") as thread:
+    assert mgr_c.post("/settings/backup-now", data={"_csrf": mt}).status_code == 403 and not thread.called
+# a real backup of this test database, restored
+with mock.patch.object(A.K, "upload") as up:
+    up.side_effect = lambda cfg, path, key: __import__("shutil").copy(path, os.path.join(tmp, "real.fwbk"))
+    with A.app.app_context():
+        assert A.backup_now() is True
+        n_ = A.q("SELECT COUNT(*) AS n FROM invoices", one=True)["n"]
+got = A.K.restore(os.path.join(tmp, "real.fwbk"), os.path.join(tmp, "restored"), BK["BACKUP_PASSPHRASE"])
+assert got["rows"]["invoices"] == n_ > 0
+# the scheduler runs the backup check after billing, even when billing fails
+class Stop(BaseException):
+    pass
+order = []
+def fake_billing():
+    order.append("billing")
+    raise RuntimeError("billing boom")
+started = []
+class NowThread:
+    def __init__(self, target, **kw): started.append(target)
+    def start(self): pass
+with mock.patch("threading.Thread", NowThread):
+    A.start_scheduler()
+with mock.patch.object(A, "run_billing", fake_billing), mock.patch.object(A, "backup_if_due", lambda: order.append("backup")), \
+        mock.patch.object(A.time, "sleep", side_effect=Stop):
+    try:
+        started[0]()
+    except Stop:
+        pass
+assert order == ["billing", "backup"]
+for k_ in BK:
+    os.environ.pop(k_)
+with A.app.app_context():
+    A.save_settings({"smtp_host": ""})
+print("BACKUP TESTS PASSED")

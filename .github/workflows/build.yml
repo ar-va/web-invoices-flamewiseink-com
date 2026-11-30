@@ -29,6 +29,7 @@ jobs:
           pip install -q -r app/requirements.txt
           python -I -m unittest discover -s tests -p "test_lifecycle.py"
           python -I -m unittest discover -s tests -p "test_billing.py"
+          python -I -m unittest discover -s tests -p "test_backup.py"
           python -I tests/test_app.py "$PWD/app" "$RUNNER_TEMP"
 
       - name: Image name and tag

@@ -13,6 +13,7 @@ Self-hosted invoice generator for the Ugreen NAS. Runs as one small container (~
 - e-Transfer email dropdown (default + other emails from Settings)
 - Monthly billing: an invoice per billing period (e.g. 15th to 14th), created, marked sent and emailed automatically on the first day
 - CSV export for bookkeeping
+- Encrypted nightly backups to Cloudflare R2 (optional)
 
 ## How updates work
 
@@ -67,7 +68,52 @@ Statuses: Draft (client can't open the link yet) → Sent → Partly paid → Pa
 
 ## Backups
 
-Everything lives in the Docker volume `invoices_invoices_data` (Portainer → Volumes). On disk: `/volume1/@docker/volumes/invoices_invoices_data/_data` (`invoices.db` + `uploads/`). Quick manual backup: Portainer → Containers → invoices → Console → `cp /data/invoices.db /data/backup-$(date +%F).db`.
+Everything lives in the Docker volume `invoices_invoices_data` (Portainer → Volumes). On disk: `/volume1/@docker/volumes/invoices_invoices_data/_data` (`invoices.db` + `uploads/`).
+
+Every night at 3:00 (Toronto) the app copies the database and uploads, encrypts them, test-restores the copy and uploads it to a private Cloudflare R2 bucket. If a try fails it tries again every hour. If there has been no good backup for over a day, it emails the Admins (needs email sending set up). Settings → **Backups** shows how it's going and has **Back up now**.
+
+### Turn on nightly backups (once)
+
+1. **Bucket.** Sign in with `cf auth login`, then create a private bucket. Backups can't be changed or deleted for 30 days, and are removed after a year:
+   ```bash
+   cf r2 buckets create --name flamewise-invoices-backups --location-hint enam
+   cf r2 buckets locks update flamewise-invoices-backups --rules '[{"id":"keep-30-days","enabled":true,"prefix":"nightly/","condition":{"type":"Age","maxAgeSeconds":2592000}}]'
+   cf r2 buckets lifecycle update flamewise-invoices-backups --rules '[{"id":"delete-after-1-year","enabled":true,"conditions":{"prefix":"nightly/"},"deleteObjectsTransition":{"condition":{"type":"Age","maxAge":31536000}}}]'
+   ```
+   Leave public access off.
+2. **Token.** Cloudflare dashboard → R2 → Account Details → API Tokens → Manage → Create Account API token. Permission **Object Read & Write**, only the bucket `flamewise-invoices-backups`. Copy the Access Key ID, Secret Access Key and endpoint.
+3. **Passphrase.** Run `openssl rand -base64 32` and save the result in a password manager **first**. Without it the backups can't be opened by anyone, so the NAS must not be the only place it's kept.
+4. **Portainer.** Stack `invoices` → Environment variables → add these → Update the stack:
+   - `BACKUP_R2_ENDPOINT` = `https://<account id>.r2.cloudflarestorage.com`
+   - `BACKUP_R2_BUCKET` = `flamewise-invoices-backups`
+   - `BACKUP_R2_ACCESS_KEY_ID`, `BACKUP_R2_SECRET_ACCESS_KEY`
+   - `BACKUP_PASSPHRASE`
+5. **Check.** The first backup runs within about 10 minutes. Settings → Backups should say **working**. Then do the first two restore steps below once, to see that it opens.
+
+Changing the passphrase later only affects new backups: keep the old one for as long as the old backups exist.
+
+### Restore
+
+1. Portainer → Containers → invoices → Console:
+   ```bash
+   python backup.py list
+   python backup.py restore latest /data/restored
+   ```
+   Instead of `latest` you can give a name from the list, or a `.fwbk` file downloaded from the Cloudflare dashboard. This only writes to the new folder; live data isn't touched.
+2. Check the counts it prints.
+3. To go live with it: stop the container, then on the NAS (SSH, as root with `sudo -i`):
+   ```bash
+   cd /volume1/@docker/volumes/invoices_invoices_data/_data
+   mkdir before-restore && mv invoices.db* uploads before-restore/
+   mv restored/invoices.db . && { mv restored/uploads . 2>/dev/null || mkdir uploads; }
+   ```
+4. Start the container and check the app. Then delete `restored` and `before-restore`.
+
+If the NAS is lost: install on the new one (above) with the same `BACKUP_…` values, then restore. A new, empty install doesn't back itself up, so `latest` is still the real one until an invoice is created.
+
+### Copy the database by hand
+
+Console: `python backup.py copy /data/backup-$(date +%F).db`. Don't use `cp` on `invoices.db` while the app runs: the newest changes can still be in `invoices.db-wal`.
 
 ## Optional extra protection
 
@@ -85,7 +131,8 @@ To roll back: revert the last "Deploy ..." commit on GitHub.
 - `app/app.py` – the application (pages, saving, Helcim)
 - `app/lifecycle.py` – every invoice status, balance and permission rule, in one place
 - `app/billing.py` – monthly billing period dates
-- `app/gunicorn.conf.py` – starts the monthly billing check (every 10 minutes, one process)
+- `app/backup.py` – nightly encrypted backups and restore
+- `app/gunicorn.conf.py` – starts the monthly billing and backup check (every 10 minutes, one process)
 - `GLOSSARY.md` – what each invoice term and status means
 - `app/templates/` – pages (`_doc.html` is the invoice layout itself)
 - `app/static/` – styles and scripts
@@ -94,4 +141,5 @@ To roll back: revert the last "Deploy ..." commit on GitHub.
 - `.github/workflows/build.yml` – test, build, deploy
 - `tests/test_lifecycle.py` – rule-by-rule tests for `lifecycle.py`
 - `tests/test_billing.py` – billing period date tests
+- `tests/test_backup.py` – backup, encryption, restore and schedule tests
 - `tests/test_app.py` – end-to-end tests through the real pages

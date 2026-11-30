@@ -111,6 +111,25 @@
   <div class="actions"><button class="btn">Save settings</button></div>
 </form>
 
+<section class="card" id="backups">
+  <h2>Backups</h2>
+  <p class="small">Nightly backup:
+    {% if backup.problem %}<span class="badge overdue">not working</span> {{ backup.problem }}.
+    {% elif not backup.ready %}<span class="badge draft">not set up</span> Add the <code>BACKUP_…</code> values in Portainer. Steps are in the README.
+    {% elif backup.stale %}<span class="badge overdue">{{ 'overdue' if backup.ok_at else 'no backup yet' }}</span>
+    {% elif backup.error %}<span class="badge partial">trying again</span>
+    {% else %}<span class="badge paid">working</span>{% endif %}</p>
+  {% if backup.ready %}
+  <p class="small muted">Encrypted and saved to the private R2 bucket <code>{{ backup.bucket }}</code> every night at 3:00.
+    Last good backup: {% if backup.ok_at %}{{ backup.ok_at|localtime }} ({{ '%.1f'|format(backup.size|int / 1024) }} KB){% else %}none yet{% endif %}.</p>
+  {% if backup.error %}<p class="small">Last try, {{ backup.try_at|localtime }}, failed: {{ backup.error }}</p>{% endif %}
+  <form method="post" action="{{ url_for('settings_backup_now') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <button class="btn small ghost">Back up now</button>
+  </form>
+  {% endif %}
+</section>
+
 <section class="card">
   <h2>Send a test email</h2>
   <form method="post" action="{{ url_for('settings_test_email') }}" class="copy-row">
