@@ -683,7 +683,7 @@ def ach_get(status_auth, amount="25.00"):
     def g(url, headers=None, timeout=None):
         ach_calls.append(url)
         return R(200, {"transactionId": 8801, "amount": amount, "statusAuth": status_auth, "statusClearing": "OPENED",
-                       "bankToken": "bt", "dateCreated": "2026-11-19 12:00:00"})
+                       "bankToken": "bt", "dateCreated": A.now_iso()})
     return g
 msg = {"data": {"data": {"transactionId": 8801, "amount": "25.00", "bankToken": "bt", "statusAuth": "PENDING"}, "hash": "x"}}
 # pending bank payment: not recorded, flagged for staff, client told it's on its way
