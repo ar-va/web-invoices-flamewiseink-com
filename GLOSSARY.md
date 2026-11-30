@@ -32,6 +32,18 @@ _Avoid_: Item, row
 Money received against one Invoice, never more than that Invoice's Balance; a card convenience fee is noted on the Payment, not counted toward the Invoice.
 _Avoid_: Transaction, deposit (a deposit is a Line item)
 
+**Bank payment on its way**:
+A bank payment a Client started through Helcim that hasn't cleared. It isn't a Payment yet, but the Client isn't asked to pay again and gets no Reminders. It ends when it clears (it becomes a Payment) or doesn't go through (the Client can pay again).
+_Avoid_: Pending payment, processing
+
+**Reminder**:
+An email sent to the Client automatically about an Invoice with a Balance, a set number of days before, on or after its due date. Never sent for a Draft, Paid or Void Invoice, or while a Bank payment is on its way.
+_Avoid_: Notification, nudge, dunning, chaser
+
+**Default reminders**:
+The Reminders set in Settings (off until an Admin turns them on). Every Invoice follows them, including Monthly billing Invoices, unless it has its own.
+_Avoid_: Reminder template, schedule
+
 **Balance**:
 What the Client still owes on an Invoice: its total minus its Payments. Staff pages say Balance; Clients see it as "Amount due" on the pay page and in emails, and "Balance due" on the invoice document.
 _Avoid_: Outstanding
@@ -74,8 +86,8 @@ _Avoid_: Staff, manager
 
 **Advertising**:
 An account that works only with the Invoices it created or that were Shared with it, and cannot remove Payments.
+_Avoid_: Artist, sales
 
 **Shared**:
 An Invoice an Admin or Studio Manager has opened to chosen Advertising accounts, who then work on it like their own.
 _Avoid_: Assigned, delegated
-_Avoid_: Artist, sales

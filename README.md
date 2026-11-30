@@ -12,6 +12,7 @@ Self-hosted invoice generator for the Ugreen NAS. Runs as one small container (~
 - Saved items: prepared line items anyone can add (custom lines still allowed)
 - e-Transfer email dropdown (default + other emails from Settings)
 - Monthly billing: an invoice per billing period (e.g. 15th to 14th), created, marked sent and emailed automatically on the first day
+- Reminders: emailed before, on and after the due date until it's paid. Set the default in Settings, change or remove them on any invoice
 - CSV export for bookkeeping
 - Encrypted nightly backups to Cloudflare R2 (optional)
 
@@ -65,6 +66,19 @@ These are saved with your invoices (in the data volume), so redeploys don't touc
 4. Card payments record themselves.
 
 Statuses: Draft (client can't open the link yet) → Sent → Partly paid → Paid. Overdue = sent and past due. Void = cancelled.
+
+## Reminders
+
+Settings → **Reminders**: pick the days, check the two messages, tick **Email clients these reminders by default** and save. They're off until you do.
+
+- On any invoice (new or Edit → **Reminders**): use the default, choose its own, or none. The invoice page lists which were sent and which are planned.
+- Sent between 9 am and 8 pm Toronto time. Each goes out once. If the email fails it's tried 3 times, an hour or more apart.
+- Not sent for draft, paid or void invoices, without a client email, while a bank payment is on its way, or for days up to the day the invoice was sent.
+- e-Transfers: record them when they arrive, otherwise the client can get a reminder for something already paid.
+
+## Bank payments on their way
+
+A bank payment can take a few business days to clear. Meanwhile the client page doesn't ask for the money again and no reminders go out. The app asks Helcim every hour and records the payment once Helcim approves it. You can also settle it yourself on the invoice page after checking Helcim.
 
 ## Backups
 
@@ -133,7 +147,8 @@ To roll back: revert the last "Deploy ..." commit on GitHub.
 - `app/billing.py` – monthly billing period dates
 - `app/backup.py` – nightly encrypted backups and restore
 - `app/colors.py` – readable version of the accent colour
-- `app/gunicorn.conf.py` – starts the monthly billing and backup check (every 10 minutes, one process)
+- `app/reminders.py` – reminder rules
+- `app/gunicorn.conf.py` – starts the scheduler: monthly billing, bank payments, reminders, backups (every 10 minutes, one process)
 - `GLOSSARY.md` – what each invoice term and status means
 - `app/templates/` – pages (`_doc.html` is the invoice layout itself)
 - `app/static/` – styles and scripts
@@ -143,4 +158,5 @@ To roll back: revert the last "Deploy ..." commit on GitHub.
 - `tests/test_lifecycle.py` – rule-by-rule tests for `lifecycle.py`
 - `tests/test_billing.py` – billing period date tests
 - `tests/test_backup.py` – backup, encryption, restore and schedule tests
+- `tests/test_reminders.py` – reminder rule tests
 - `tests/test_app.py` – end-to-end tests through the real pages

@@ -14,7 +14,7 @@
 {% set balance = balance_of(inv) %}
 {% if preview %}<div class="flash info no-print">Preview — this is what your client sees{% if inv.status == 'draft' %}. While it's a draft, clients only see "being updated, check back soon"{% endif %}. <a href="{{ url_for('invoice_view', iid=inv.id) }}">Back to invoice</a></div>{% endif %}
 {% if just_paid %}<div class="flash ok no-print">Payment received. {% if balance <= 0 and inv.status != 'void' %}Paid in full, thank you!{% else %}Thank you!{% endif %} It's recorded on the invoice below.</div>{% endif %}
-{% if bank_pending %}<div class="flash ok no-print">Thank you, your bank payment was sent. There's no need to pay again. Bank payments take a few business days to clear, and this invoice updates once yours does.</div>{% endif %}
+{% if bank_pending and inv.status != 'void' and balance > 0 %}<div class="flash ok no-print">Thank you, your bank payment of {{ bank_pending.amount_cents|money }} is on its way. There's no need to pay again. Bank payments take a few business days to clear, and this invoice updates once yours does.</div>{% endif %}
 
 {% if inv.status == 'void' %}
   <div class="flash error">This invoice has been cancelled. No payment is needed.</div>

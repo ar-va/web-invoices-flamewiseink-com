@@ -1,0 +1,15 @@
+{# Reminder rows with Add and Remove. Needs: rem_rows (days from the due date) #}
+{% macro rem_row(o) %}<div class="rem-row">
+  <input name="rem_days" inputmode="numeric" value="{{ o|abs if o else '' }}" aria-label="Number of days" {% if o == 0 %}hidden{% endif %}>
+  <select name="rem_when" aria-label="When">
+    <option value="before" {% if o is none or o < 0 %}selected{% endif %}>days before the due date</option>
+    <option value="on" {% if o == 0 %}selected{% endif %}>on the due date</option>
+    <option value="after" {% if o is not none and o > 0 %}selected{% endif %}>days after the due date</option>
+  </select>
+  <button type="button" class="link small danger rem-remove">Remove</button>
+</div>{% endmacro %}
+<div class="rem-editor">
+  <div class="rem-rows">{% for o in rem_rows %}{{ rem_row(o) }}{% endfor %}</div>
+  <template>{{ rem_row(none) }}</template>
+  <button type="button" class="btn small ghost rem-add">+ Add a reminder</button>
+</div>

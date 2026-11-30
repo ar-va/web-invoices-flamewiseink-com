@@ -693,7 +693,26 @@ with mock.patch.object(A.requests, "post", init_ok2), mock.patch.object(A.reques
 assert r.status_code == 200 and r.get_json().get("pending") is True
 assert ach_calls[-1].endswith("/ach/transactions/8801") and row(F)["paid_cents"] == 0
 assert any("bank payment" in e and "once it clears" in e for e in events(F))
-assert "bank payment was sent" in anon.get(f"/i/{Ftok}?pending=1").get_data(as_text=True)
+# it's remembered: opening the emailed link again never asks for the money, and checkout is refused
+for qs in ("", "?pending=1"):
+    ph = anon.get(f"/i/{Ftok}{qs}").get_data(as_text=True)
+    assert "bank payment of $25.00 is on its way" in ph and "no need to pay again" in ph
+    assert 'id="pay-card"' not in ph and 'id="et-email"' not in ph and "How to pay" not in ph
+with mock.patch.object(A.requests, "post", init_ok2):
+    r = anon.post(f"/i/{Ftok}/helcim/start", json={})
+assert r.status_code == 400 and "already on its way" in r.get_json()["error"]
+vw = get(f"/invoices/{F}")
+assert "Bank payment on its way" in vw and "It cleared: record $25.00" in vw and "Helcim #8801" in vw
+pid = int(re.search(rf"/invoices/{F}/bank/(\d+)", vw)[1])
+# someone without access can't settle it, and nothing works without CSRF or a valid action
+assert anon.post(f"/invoices/{F}/bank/{pid}", data={"action": "cleared"}).status_code == 400
+post(f"/invoices/{F}/bank/{pid}", {"action": "maybe"}, code=400)
+post(f"/invoices/{F}/bank/{pid + 999}", {"action": "cleared"}, code=404)
+# staff marks it as not gone through: the client can pay again
+post(f"/invoices/{F}/bank/{pid}", {"action": "failed"})
+assert 'id="pay-card"' in anon.get(f"/i/{Ftok}?pending=1").get_data(as_text=True) and row(F)["paid_cents"] == 0
+post(f"/invoices/{F}/bank/{pid}", {"action": "cleared"})                    # too late: already settled
+assert row(F)["paid_cents"] == 0 and "already settled" in get(f"/invoices/{F}")
 # approved bank payment: recorded as Helcim (bank), invoice paid, no fee
 msg["data"]["data"]["transactionId"] = 8802
 with mock.patch.object(A.requests, "post", init_ok2), mock.patch.object(A.requests, "get", lambda url, headers=None, timeout=None: R(200, {"transactionId": 8802, "amount": "25.00", "statusAuth": "APPROVED", "statusClearing": "OPENED", "bankToken": "bt"})):
@@ -720,6 +739,73 @@ assert r.status_code == 200
 with A.app.app_context():
     p_ = A.q("SELECT * FROM payments WHERE invoice_id=?", (H2,), one=True)
 assert p_["amount_cents"] == 10000 and "incl. $3.00 convenience fee" in p_["note"] and row(H2)["status"] == "paid"
+# --- bank payments on their way: settled by Helcim, by hand, or both ---
+_tid = _it.count(8900)
+def start_bank(name, amount="40.00", status="PENDING"):
+    i = new_invoice(c, csrf(get("/")), name, price=amount); post(f"/invoices/{i}/status", {"action": "sent"})
+    tid = next(_tid); return i, tid, confirm_bank(i, tid, amount, status)
+def confirm_bank(i, tid, amount, status, checkout=None):
+    tok = row(i)["token"]
+    get_ = lambda url, headers=None, timeout=None: R(200, {"transactionId": tid, "amount": amount, "statusAuth": status, "bankToken": "bt"})
+    with mock.patch.object(A.requests, "post", init_ok2), mock.patch.object(A.requests, "get", get_):
+        ct = checkout or anon.post(f"/i/{tok}/helcim/start", json={}).get_json()["checkoutToken"]
+        return anon.post(f"/i/{tok}/helcim/confirm", json={"checkoutToken": ct, "eventMessage": {"data": {"data": {"transactionId": tid, "bankToken": "bt"}}}})
+def helcim_says(**txn):
+    calls = []
+    def g(url, headers=None, timeout=None):
+        calls.append(url); return R(200, txn) if txn else R(404, {})
+    with A.app.app_context(), mock.patch.object(A.requests, "get", g):
+        A.x("UPDATE pending_bank SET created_at='2020-01-01 00:00:00', checked_at=NULL WHERE status='pending'")
+        A.check_bank_payments()
+    return calls
+def pend_status(i):
+    with A.app.app_context():
+        return [r["status"] for r in A.q("SELECT status FROM pending_bank WHERE invoice_id=? ORDER BY id", (i,))]
+def paid_rows(i):
+    with A.app.app_context():
+        return [(r["method"], r["amount_cents"], r["helcim_transaction_id"]) for r in A.q("SELECT * FROM payments WHERE invoice_id=? ORDER BY id", (i,))]
+B1, t1, r = start_bank("Bea"); assert r.get_json() == {"ok": True, "pending": True} and pend_status(B1) == ["pending"]
+assert confirm_bank(B1, t1, "40.00", "PENDING", checkout="nope").status_code == 400 and pend_status(B1) == ["pending"]
+assert helcim_says() and pend_status(B1) == ["pending"]                     # no answer: unchanged
+assert helcim_says(amount="40.00", statusAuth="PENDING") and pend_status(B1) == ["pending"]
+assert helcim_says(amount="4.00", statusAuth="APPROVED") and pend_status(B1) == ["pending"]   # wrong amount: left for staff
+with A.app.app_context(), mock.patch.object(A.requests, "get") as asked:
+    A.check_bank_payments()
+assert not asked.called                                                     # at most once an hour
+assert helcim_says(amount="40.00", statusAuth="APPROVED")[-1].endswith(f"/ach/transactions/{t1}")
+assert row(B1)["status"] == "paid" and paid_rows(B1) == [("Helcim (bank)", 4000, str(t1))] and pend_status(B1) == ["cleared"]
+assert not helcim_says(amount="40.00", statusAuth="APPROVED") and len(paid_rows(B1)) == 1    # never twice
+B2, t2, _ = start_bank("Bo")
+helcim_says(amount="40.00", statusAuth="APPROVED", statusClearing="RETURNED")
+assert pend_status(B2) == ["failed"] and row(B2)["paid_cents"] == 0 and any("can pay again" in e for e in events(B2))
+# staff recorded the cleared bank payment with the normal form: Helcim can't add it a second time
+B3, t3, _ = start_bank("Bri")
+post(f"/invoices/{B3}/payments", {"amount": "40", "method": "Helcim (bank)", "paid_on": A.today().isoformat()})
+assert pend_status(B3) == ["cleared"] and paid_rows(B3) == [("Helcim (bank)", 4000, str(t3))]
+assert not helcim_says(amount="40.00", statusAuth="APPROVED") and len(paid_rows(B3)) == 1
+# paid by e-Transfer anyway, then the bank payment clears: kept on record and flagged for a refund
+B4, t4, _ = start_bank("Bev")
+post(f"/invoices/{B4}/payments", {"amount": "40", "method": "e-Transfer", "paid_on": A.today().isoformat()})
+assert pend_status(B4) == ["pending"] and "on its way" not in anon.get(f"/i/{row(B4)['token']}").get_data(as_text=True)
+vw = get(f"/invoices/{B4}"); pid = int(re.search(rf"/invoices/{B4}/bank/(\d+)", vw)[1])
+post(f"/invoices/{B4}/bank/{pid}", {"action": "cleared"})
+assert row(B4)["paid_cents"] == 4000 and any("may need a refund" in e for e in events(B4))
+post(f"/invoices/{B4}/bank/{pid}", {"action": "cleared"}); assert len(paid_rows(B4)) == 2     # double click
+post(f"/invoices/{B4}/bank/{pid}", {"action": "failed"}); assert pend_status(B4) == ["cleared"]  # and it stays cleared
+# the same Helcim transaction can't hold up another invoice
+B5 = new_invoice(c, csrf(get("/")), "Bud", price="40"); post(f"/invoices/{B5}/status", {"action": "sent"})
+B6, t6, _ = start_bank("Bix"); assert confirm_bank(B5, t6, "40.00", "PENDING").get_json()["pending"] and pend_status(B5) == []
+# another account can't settle someone else's invoice
+with A.app.app_context():
+    A.x("INSERT INTO users(email,name,password_hash,role,created_at) VALUES(?,?,?,?,?)",
+        ("bank-ad@x.ca", "Ad", A.generate_password_hash("advertising-1"), "advertising", A.now_iso()))
+ad_c = A.app.test_client(); at_ = csrf(ad_c.get("/login").get_data(as_text=True))
+assert ad_c.post("/login", data={"_csrf": at_, "email": "bank-ad@x.ca", "password": "advertising-1"}).status_code == 302
+at_ = csrf(ad_c.get("/").get_data(as_text=True)); pid = int(re.search(rf"/invoices/{B6}/bank/(\d+)", get(f"/invoices/{B6}"))[1])
+assert ad_c.post(f"/invoices/{B6}/bank/{pid}", data={"_csrf": at_, "action": "cleared"}).status_code == 403 and pend_status(B6) == ["pending"]
+# an email sent meanwhile doesn't ask for money either
+pv = get(f"/invoices/{B6}/email-preview")
+assert "on its way" in pv and "View and pay invoice" not in pv and "Pay by Interac" not in pv
 with A.app.app_context():
     A.save_settings({"helcim_fee": "0"})
 os.environ.pop("HELCIM_API_TOKEN")
@@ -900,7 +986,11 @@ TOK = csrf(get("/"))
 W = new_invoice(c, TOK, "Wren", price="90"); post(f"/invoices/{W}/status", {"action": "sent"}); Wtok = row(W)["token"]
 pg = lambda qs="": anon.get(f"/i/{Wtok}{qs}").get_data(as_text=True)
 assert "--accent-strong: #bb5003" in pg() and 'id="pay-card"' in pg()
-pend = pg("?pending=1")
+with A.app.app_context():
+    A.x("INSERT INTO pending_bank(invoice_id,helcim_transaction_id,amount_cents,created_at) VALUES(?,'w1',9000,?)", (W, A.now_iso()))
+pend = pg()
+with A.app.app_context():
+    A.x("DELETE FROM pending_bank WHERE helcim_transaction_id='w1'")
 assert "no need to pay again" in pend and 'id="pay-card"' not in pend and 'id="et-email"' not in pend and "How to pay" not in pend
 assert "How to pay" in pg()
 with A.app.app_context():
@@ -921,3 +1011,184 @@ post(f"/invoices/{W}/payments", {"amount": "90", "method": "e-Transfer", "paid_o
 assert pg("?paid=1").count("Paid in full") == 1 and "Paid in full. Thank you!" in pg()
 os.environ.pop("HELCIM_API_TOKEN")
 print("COLOUR + CLIENT WORDING TESTS PASSED")
+
+# --- reminders: default in Settings, changed per invoice, sent once, never to someone who shouldn't get one ---
+import datetime as _dt
+from zoneinfo import ZoneInfo
+TZ_ = ZoneInfo("America/Toronto")
+os.environ.pop("HELCIM_API_TOKEN", None)
+with A.app.app_context():
+    A.x("UPDATE invoices SET status='draft' WHERE status IN ('sent','partial')")                # only this section's invoices count
+    A.save_settings({"smtp_host": "smtp.example.com", "smtp_port": "465", "smtp_security": "ssl", "smtp_user": "u",
+                     "smtp_from": "Flame Wise Tattoo Collective <team@flamewise.ca>", "logo": "", "etransfer_enabled": "1"})
+DAY = A.today()
+def at(days, hour=10):
+    d_ = DAY + _dt.timedelta(days=days); return _dt.datetime(d_.year, d_.month, d_.day, hour, tzinfo=TZ_)
+def remind(days, hour=10, smtp=None):
+    CaptureSMTP.msgs.clear()
+    with A.app.test_request_context(base_url="https://invoices.example.ca"), mock.patch.object(A.smtplib, "SMTP_SSL", smtp or CaptureSMTP):
+        return A.run_reminders(at(days, hour))
+def rem_invoice(name, due_in=10, sent_ago=1, **form):
+    data = {"client_name": name, "client_email": f"{name.lower()}@x.ca", "issue_date": DAY.isoformat(),
+            "due_date": (DAY + _dt.timedelta(days=due_in)).isoformat(), "tax_rate": "0", "item_desc": ["Session"],
+            "item_qty": ["1"], "item_price": ["80"], "item_taxable": ["1"]}
+    data.update(form)
+    r_ = post("/invoices/new", data); i = int(r_.headers["Location"].split("/")[-1])
+    post(f"/invoices/{i}/status", {"action": "sent"})
+    with A.app.app_context():
+        A.x("UPDATE invoices SET sent_at=? WHERE id=?",
+            ((_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=sent_ago)).strftime("%Y-%m-%d %H:%M:%S"), i))
+    return i
+TOK = csrf(get("/"))
+# off until it's turned on, even with a schedule
+with A.app.app_context():
+    assert A.settings()["reminders_enabled"] == "0" and A.default_reminders() == ((-3, 0, 7), False)
+M1 = rem_invoice("Mia"); assert all(remind(d) == [] for d in (7, 10, 17))
+assert "off in Settings" in get("/invoices/new") and "Reminders" in get("/settings")
+# Settings: change the default; a form without the Reminders card (or with a mistake) doesn't touch it
+on_ = dict(base, reminders_form="1", reminders_enabled="on", rem_days=["5", "", "10"], rem_when=["before", "on", "after"],
+           reminder_subject="Due soon: {number}", reminder_body="Hi {client}, {balance} is due {due_date}.", overdue_subject="", overdue_body="")
+post("/settings", on_)
+with A.app.app_context():
+    assert A.default_reminders() == ((-5, 0, 10), True) and A.settings()["overdue_body"] == A.DEFAULTS["overdue_body"]
+post("/settings", base)
+with A.app.app_context():
+    assert A.default_reminders() == ((-5, 0, 10), True) and A.settings()["reminder_subject"] == "Due soon: {number}"
+post("/settings", dict(on_, rem_days=["soon"], rem_when=["before"]), code=400)
+with A.app.app_context():
+    assert A.default_reminders() == ((-5, 0, 10), True)
+assert "5 days before, on the due date, 10 days after" in get("/invoices/new")
+with A.app.app_context():
+    A.save_settings({"smtp_host": "smtp.example.com", "smtp_port": "465", "smtp_security": "ssl", "smtp_from": "Flame Wise Tattoo Collective <team@flamewise.ca>"})
+# sent on its day, in hours, once
+assert remind(4) == [] and remind(5, 8) == [] and remind(5, 20) == []
+assert remind(5) == [(M1, -5)]
+m = CaptureSMTP.msgs[0]
+assert m["To"] == "mia@x.ca" and m["Subject"] == f"Due soon: {row(M1)['number']}"
+assert "Hi Mia, $80.00 is due" in m.get_body(("plain",)).get_content() and f"/i/{row(M1)['token']}" in m.get_body(("plain",)).get_content()
+assert remind(5) == [] and remind(6) == [] and any("Reminder (5 days before) emailed to mia@x.ca" in e for e in events(M1))
+assert remind(10) == [(M1, 0)] and remind(20) == [(M1, 10)]
+assert "was due" in CaptureSMTP.msgs[0]["Subject"] and "still unpaid" in CaptureSMTP.msgs[0].get_body(("plain",)).get_content()
+assert remind(60) == []
+vw = get(f"/invoices/{M1}"); assert vw.count('badge paid">sent</span>') == 3
+# per invoice: removed, added, own list; the default still applies to the rest
+M2 = rem_invoice("Max", reminder_mode="none")
+M3 = rem_invoice("Moe", reminder_mode="custom", rem_days=["2"], rem_when=["before"])
+M4 = rem_invoice("May")
+assert row(M2)["reminders"] == "" and row(M3)["reminders"] == "-2" and row(M4)["reminders"] is None
+assert remind(5) == [(M4, -5)] and remind(8) == [(M3, -2)]
+assert "only this invoice" in get(f"/invoices/{M3}") and "2 days before" in get(f"/invoices/{M3}") and "(default)" in get(f"/invoices/{M4}")
+def edit(i, **form):
+    inv_ = row(i)
+    post(f"/invoices/{i}/edit", dict({"client_name": inv_["client_name"], "client_email": inv_["client_email"], "issue_date": inv_["issue_date"],
+         "due_date": inv_["due_date"], "tax_rate": "0", "item_desc": ["Session"], "item_qty": ["1"], "item_price": ["80"], "item_taxable": ["1"]}, **form))
+edit(M3, reminder_mode="custom", rem_days=["2", "", "4"], rem_when=["before", "on", "after"])             # add
+assert row(M3)["reminders"] == "-2,0,4" and any("Reminders changed to 2 days before, on the due date, 4 days after" in e for e in events(M3))
+assert remind(8) == [] and (M3, 0) in remind(10)
+edit(M3, reminder_mode="custom", rem_days=[], rem_when=[]); assert row(M3)["reminders"] == "" and remind(14) == []   # remove all
+edit(M3); assert row(M3)["reminders"] == ""                                                              # an edit without the card keeps it
+eh = get(f"/invoices/{M3}/edit"); assert re.search(r'value="none" checked', eh)
+edit(M3, reminder_mode="default"); assert row(M3)["reminders"] is None
+bad = {"client_name": "Moe", "issue_date": DAY.isoformat(), "due_date": DAY.isoformat(), "item_desc": ["S"], "item_qty": ["1"], "item_price": ["8"],
+       "item_taxable": ["1"], "reminder_mode": "custom", "rem_days": ["999"], "rem_when": ["after"]}
+post(f"/invoices/{M3}/edit", bad, code=400); assert row(M3)["reminders"] is None
+# default off: only the invoice with its own list gets one; Duplicate copies the list
+with A.app.app_context():
+    A.save_settings({"reminders_enabled": "0"})
+M5 = rem_invoice("Meg", reminder_mode="custom", rem_days=["1"], rem_when=["before"]); rem_invoice("Mo")
+assert remind(9) == [(M5, -1)]
+dup = int(post(f"/invoices/{M5}/duplicate", {}).headers["Location"].split("/")[-2]); assert row(dup)["reminders"] == "-1"
+with A.app.app_context():
+    A.save_settings({"reminders_enabled": "1"})
+    A.x("UPDATE invoices SET status='draft' WHERE status IN ('sent','partial')")
+# who never gets one: draft, void, paid, no email, a bank payment on its way, just sent that day
+P = {n: rem_invoice(n) for n in ("Ned", "Nan", "Nia", "Nat", "Noa", "Nik", "Nel")}
+post(f"/invoices/{P['Ned']}/status", {"action": "reopen"}); post(f"/invoices/{P['Nan']}/status", {"action": "void"})
+post(f"/invoices/{P['Nia']}/payments", {"amount": "80", "method": "Cash", "paid_on": DAY.isoformat()})
+with A.app.app_context():
+    A.x("UPDATE invoices SET client_email='' WHERE id=?", (P["Nat"],))
+    A.x("INSERT INTO pending_bank(invoice_id,helcim_transaction_id,amount_cents,created_at) VALUES(?,'n1',8000,?)", (P["Noa"], A.now_iso()))
+    A.x("UPDATE invoices SET sent_at=? WHERE id=?", (at(5, 9).astimezone(_dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), P["Nik"]))
+post(f"/invoices/{P['Nel']}/payments", {"amount": "30", "method": "Cash", "paid_on": DAY.isoformat()})
+assert remind(5) == [(P["Nel"], -5)]                                                                      # partly paid still does
+assert "$50.00 is due" in CaptureSMTP.msgs[0].get_body(("plain",)).get_content() and "can't be sent" in get(f"/invoices/{P['Nat']}")
+# a late evening in Toronto is already tomorrow in UTC: the studio's day counts
+with A.app.app_context():
+    assert A._sent_day({"sent_at": "2026-12-12 03:30:00"}) == _dt.date(2026, 12, 11) and A._sent_day({"sent_at": None}) is None
+# paid between the list and the email: not reminded
+with A.app.app_context():
+    A.x("UPDATE invoices SET status='draft' WHERE status IN ('sent','partial')")
+Q1, Q2 = rem_invoice("Ola"), rem_invoice("Oli")
+class PayDuring(CaptureSMTP):
+    def send_message(self, m):
+        CaptureSMTP.msgs.append(m)
+        A.x("UPDATE invoices SET status='paid', paid_cents=total_cents WHERE id=?", (Q2,))
+assert remind(5, smtp=PayDuring) == [(Q1, -5)]
+# a changed due date starts over; a failed email is tried again later, three times at most; no email setup: nothing is used up
+with A.app.app_context():
+    A.x("UPDATE invoices SET due_date=? WHERE id=?", ((DAY + _dt.timedelta(days=30)).isoformat(), Q1))
+assert remind(25) == [(Q1, -5)]
+Q3 = rem_invoice("Ora")
+with A.app.app_context():
+    A.save_settings({"smtp_host": ""})
+assert remind(5) == []
+with A.app.app_context():
+    A.save_settings({"smtp_host": "smtp.example.com"})
+class Broken(CaptureSMTP):
+    tried = 0
+    def send_message(self, m):
+        Broken.tried += 1; raise OSError("mail server down")
+def hour_later():
+    with A.app.app_context():
+        A.x("UPDATE reminders_sent SET at='2020-01-01 00:00:00' WHERE invoice_id=?", (Q3,))
+assert remind(5, smtp=Broken) == [] and remind(5, smtp=Broken) == [] and Broken.tried == 1                # waits an hour
+for _ in range(4):
+    hour_later(); remind(5, smtp=Broken)
+assert Broken.tried == A.R.TRIES and "failed" in get(f"/invoices/{Q3}")
+Q4 = rem_invoice("Opal"); assert remind(5, smtp=Broken) == []
+with A.app.app_context():
+    A.x("UPDATE reminders_sent SET at='2020-01-01 00:00:00' WHERE invoice_id=?", (Q4,))
+assert remind(5) == [(Q4, -5)]
+# only a failed one with tries left can be claimed again
+with A.app.app_context():
+    inv_ = A.q("SELECT * FROM invoices WHERE id=?", (Q4,), one=True); later = "2099-01-01 00:00:00"
+    for outcome, tries, want in (("sent", 1, False), ("sending", 1, False), ("failed", A.R.TRIES, False), ("failed", 1, True)):
+        A.x("UPDATE reminders_sent SET outcome=?, tries=? WHERE invoice_id=?", (outcome, tries, Q4))
+        assert A._claim_reminder(inv_, -5, later) is want, outcome
+    A.x("UPDATE reminders_sent SET outcome='failed', tries=1 WHERE invoice_id=?", (Q4,))
+    assert A._claim_reminder(inv_, -5, "2000-01-01 00:00:00") is False          # too soon
+    assert A._claim_reminder(inv_, 3, later) is True and A._claim_reminder(inv_, 3, later) is False
+    A.x("DELETE FROM reminders_sent WHERE invoice_id=? AND offset_days=3", (Q4,))
+# a crash after claiming never sends it twice
+with A.app.app_context():
+    A.x("UPDATE reminders_sent SET outcome='sending', at='2020-01-01 00:00:00' WHERE invoice_id=?", (Q4,))
+assert remind(5) == [] and remind(6) == []
+# monthly billing invoices follow the default; preview; order and errors in the scheduler
+with A.app.app_context():
+    assert all(r["reminders"] is None for r in A.q("SELECT reminders FROM invoices WHERE recurring_id IS NOT NULL"))
+assert "Due soon" not in get(f"/invoices/{Q4}/email-preview") and "$80.00 is due" in get(f"/invoices/{Q4}/email-preview?kind=reminder")
+assert "still unpaid" in get(f"/invoices/{Q4}/email-preview?kind=overdue") and get(f"/invoices/{Q4}/email-preview?kind=secret_smtp_password")
+order, started = [], []
+with mock.patch("threading.Thread", NowThread):
+    A.start_scheduler()
+def boom_bank():
+    order.append("bank"); raise RuntimeError("helcim boom")
+boom_bank.__name__ = "check_bank_payments"
+with mock.patch.object(A, "run_billing", lambda: order.append("billing")), mock.patch.object(A, "check_bank_payments", boom_bank), \
+        mock.patch.object(A, "run_reminders", lambda: order.append("reminders")), \
+        mock.patch.object(A, "backup_if_due", lambda: order.append("backup")), mock.patch.object(A.time, "sleep", side_effect=Stop):
+    try:
+        started[0]()
+    except Stop:
+        pass
+assert order == ["billing", "bank", "reminders", "backup"], order
+# upgrading a database from before this version
+import sqlite3 as _sq
+with A.app.app_context():
+    A.x("ALTER TABLE invoices DROP COLUMN reminders"); A.x("DROP TABLE reminders_sent"); A.x("DROP TABLE pending_bank")
+    n_ = A.q("SELECT COUNT(*) n FROM invoices", one=True)["n"]
+A.bootstrap(); A.bootstrap()
+with A.app.app_context():
+    assert A.q("SELECT COUNT(*) n FROM invoices WHERE reminders IS NULL", one=True)["n"] == n_
+get(f"/invoices/{Q4}"); get("/settings"); get("/")
+print("REMINDER TESTS PASSED")

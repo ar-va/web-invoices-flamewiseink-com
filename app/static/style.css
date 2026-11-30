@@ -154,6 +154,15 @@ tr.inactive { opacity: .55; }
 .totals-edit input { width: 120px; margin: 0; text-align: right; }
 .totals-edit .grand { border-top: 2px solid var(--ink); font-weight: 700; font-size: 1.1rem; margin-top: .3rem; padding-top: .5rem; }
 
+/* reminders editor */
+.rem-row { display: flex; gap: .5rem; align-items: center; margin-bottom: .5rem; max-width: 460px; }
+.rem-row input { width: 70px; margin: 0; flex-shrink: 0; }
+.rem-row select { margin: 0; }
+.rem-row .rem-remove { flex-shrink: 0; padding: .4rem 0; }
+.rem-custom { margin: 0 0 .75rem 1.6rem; }
+.rem-editor { margin-bottom: .75rem; }
+input[type=radio] { width: auto; display: inline; margin: 0; }
+
 /* invoice view */
 .view-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap; }
 .view-head h1 { margin: .2rem 0; }

@@ -32,11 +32,13 @@ class Invoice:
     due_date: str            # ISO date, e.g. "2026-12-03"
     owner_id: int | None     # account that created it
     shared_with: frozenset = frozenset()   # Advertising accounts it was shared with
+    bank_pending: bool = False             # a Bank payment is on its way (not a Payment yet)
 
     @classmethod
-    def from_row(cls, row, shared_with=frozenset()):
+    def from_row(cls, row, shared_with=frozenset(), bank_pending=False):
         return cls(status=row["status"], total_cents=row["total_cents"], paid_cents=row["paid_cents"],
-                   due_date=row["due_date"], owner_id=row["created_by"], shared_with=frozenset(shared_with))
+                   due_date=row["due_date"], owner_id=row["created_by"], shared_with=frozenset(shared_with),
+                   bank_pending=bool(bank_pending))
 
 
 @dataclass(frozen=True)
@@ -69,8 +71,13 @@ def display_status(inv: Invoice, today: date) -> str:
     return "overdue" if is_overdue(inv, today) else inv.status
 
 
+def client_should_pay(inv: Invoice) -> bool:
+    """Money is owed and none is on its way: show how to pay, and send Reminders."""
+    return inv.status in OPEN_STATUSES and balance(inv) > 0 and not inv.bank_pending
+
+
 def client_can_pay_online(inv: Invoice) -> bool:
-    return inv.status in OPEN_STATUSES and balance(inv) > 0
+    return client_should_pay(inv)
 
 
 # ---------------------------------------------------------------- who may do what

@@ -35,6 +35,7 @@ import backup as K
 import billing as B
 import colors as C
 import lifecycle as L
+import reminders as R
 
 # --------------------------------------------------------------------------
 # Config
@@ -128,6 +129,23 @@ DEFAULTS = {
         "The details are below.\n\n"
         "Thank you,\n{business}"
     ),
+    "reminders_enabled": "0",
+    "reminders_default": R.dump(R.DEFAULT),
+    "reminder_subject": "Reminder: invoice {number} is due {due_date}",
+    "reminder_body": (
+        "Hi {client},\n\n"
+        "This is a reminder that invoice {number} from {business} for {balance} is due {due_date}.\n\n"
+        "If you've already sent your payment, thank you. You can ignore this email.\n\n"
+        "{business}"
+    ),
+    "overdue_subject": "Invoice {number} was due {due_date}",
+    "overdue_body": (
+        "Hi {client},\n\n"
+        "Invoice {number} from {business} was due {due_date}, and {balance} is still unpaid.\n\n"
+        "If you've already sent your payment, thank you. You can ignore this email. "
+        "If something isn't right, reply and we'll sort it out.\n\n"
+        "{business}"
+    ),
 }
 
 SCHEMA = """
@@ -186,6 +204,15 @@ CREATE TABLE IF NOT EXISTS invoice_shares(
   invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id), shared_by INTEGER, created_at TEXT NOT NULL,
   PRIMARY KEY(invoice_id, user_id));
+CREATE TABLE IF NOT EXISTS pending_bank(
+  id INTEGER PRIMARY KEY, invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  helcim_transaction_id TEXT UNIQUE NOT NULL, amount_cents INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL, checked_at TEXT, resolved_at TEXT);
+CREATE TABLE IF NOT EXISTS reminders_sent(
+  id INTEGER PRIMARY KEY, invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  offset_days INTEGER NOT NULL, due_date TEXT NOT NULL, outcome TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 1,
+  at TEXT NOT NULL, UNIQUE(invoice_id, offset_days, due_date));
+CREATE INDEX IF NOT EXISTS idx_pending_inv ON pending_bank(invoice_id);
 CREATE INDEX IF NOT EXISTS idx_shares_user ON invoice_shares(user_id);
 CREATE INDEX IF NOT EXISTS idx_items_inv ON items(invoice_id);
 CREATE INDEX IF NOT EXISTS idx_pay_inv ON payments(invoice_id);
@@ -227,7 +254,8 @@ def bootstrap():
     con = sqlite3.connect(DB_PATH)
     con.executescript(SCHEMA)
     cols = {r[1] for r in con.execute("PRAGMA table_info(invoices)")}
-    for col in ("etransfer_email TEXT", "client_id INTEGER", "recurring_id INTEGER", "period_start TEXT"):
+    for col in ("etransfer_email TEXT", "client_id INTEGER", "recurring_id INTEGER", "period_start TEXT",
+                "reminders TEXT"):
         if col.split()[0] not in cols:
             con.execute(f"ALTER TABLE invoices ADD COLUMN {col}")
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_inv_period ON invoices(recurring_id, period_start) "
@@ -434,8 +462,13 @@ def shared_with(iid):
     return cache[iid]
 
 
+def bank_pending(iid):
+    """The Bank payment on its way for this invoice, or None. At most one at a time."""
+    return q("SELECT * FROM pending_bank WHERE invoice_id=? AND status='pending' ORDER BY id LIMIT 1", (iid,), one=True)
+
+
 def state(inv):
-    return L.Invoice.from_row(inv, shared_with(inv["id"]))
+    return L.Invoice.from_row(inv, shared_with(inv["id"]), bank_pending(inv["id"]))
 
 
 def display_status(inv):
@@ -731,7 +764,21 @@ def parse_invoice_form(form):
     items, item_errors = parse_items(form)
     errors += item_errors
     data["save_client"] = form.get("save_client") == "1"
-    return data, items, errors
+    data["reminders_given"], data["reminders"], rem_errors = parse_reminders(form)
+    return data, items, errors + rem_errors
+
+
+def parse_reminders(form):
+    """The Reminders card on the invoice form -> (was it there, stored value, errors). None follows the default."""
+    mode = form.get("reminder_mode")
+    if mode == "default":
+        return True, None, []
+    if mode == "none":
+        return True, "", []
+    if mode == "custom":
+        offsets, errors = R.from_form(form.getlist("rem_days"), form.getlist("rem_when"))
+        return True, R.dump(offsets), errors
+    return False, None, []
 
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -780,7 +827,11 @@ def catalog_items():
 
 
 def _form_context(inv, items, is_new):
-    return dict(inv=inv, items=items, is_new=is_new, clients=client_map(), catalog=catalog_items())
+    offsets, default_on = default_reminders()
+    own = R.load(inv["reminders"] if "reminders" in inv else None)
+    return dict(inv=inv, items=items, is_new=is_new, clients=client_map(), catalog=catalog_items(),
+                rem_mode="default" if own is None else ("custom" if own else "none"), rem_rows=own or offsets,
+                rem_default=R.describe(offsets), rem_default_on=default_on)
 
 
 @app.route("/invoices/new", methods=["GET", "POST"])
@@ -832,6 +883,8 @@ def invoice_edit(iid):
         return refuse(iid, e)
     if request.method == "POST":
         data, items, errors = parse_invoice_form(request.form)
+        if not data["reminders_given"]:
+            data["reminders"] = inv["reminders"]
         if data["number"] and data["number"] != inv["number"]:
             if q("SELECT 1 FROM invoices WHERE number=? AND id<>?", (data["number"], iid), one=True):
                 errors.append(f"Invoice number {data['number']} is already used.")
@@ -891,13 +944,13 @@ def _insert_invoice(con, data, items, owner_id, status, created_event, recurring
     cur = con.execute(
         """INSERT INTO invoices(number,token,status,client_name,client_email,client_phone,client_address,client_id,
            issue_date,due_date,tax_name,tax_rate,discount_cents,notes,terms,subtotal_cents,tax_cents,total_cents,
-           etransfer_email,created_by,created_at,updated_at,sent_at,paid_at,recurring_id,period_start)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           etransfer_email,created_by,created_at,updated_at,sent_at,paid_at,recurring_id,period_start,reminders)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (_next_number(con), secrets.token_urlsafe(18), status, data["client_name"], data["client_email"],
          data["client_phone"], data["client_address"], data.get("client_id"), data["issue_date"], data["due_date"],
          data["tax_name"], data["tax_rate"], totals["discount"], data["notes"], data["terms"], totals["subtotal"],
          totals["tax"], totals["total"], data.get("etransfer_email") or None, owner_id, ts, ts, sent_at,
-         ts if status == L.PAID else None, recurring_id, period_start))
+         ts if status == L.PAID else None, recurring_id, period_start, data.get("reminders")))
     iid = cur.lastrowid
     _insert_items(con, "items", "invoice_id", iid, items, with_amount=True)
     add_event(iid, created_event, con)
@@ -930,16 +983,19 @@ def save_invoice(iid, data, items, old=None, new_status=L.DRAFT):
             con.execute(
                 """UPDATE invoices SET number=?,client_name=?,client_email=?,client_phone=?,client_address=?,client_id=?,
                    issue_date=?,due_date=?,tax_name=?,tax_rate=?,discount_cents=?,notes=?,terms=?,subtotal_cents=?,
-                   tax_cents=?,total_cents=?,etransfer_email=?,updated_at=? WHERE id=?""",
+                   tax_cents=?,total_cents=?,etransfer_email=?,reminders=?,updated_at=? WHERE id=?""",
                 (number, data["client_name"], data["client_email"], data["client_phone"], data["client_address"],
                  data["client_id"], data["issue_date"], data["due_date"], data["tax_name"], data["tax_rate"],
                  totals["discount"], data["notes"], data["terms"], totals["subtotal"], totals["tax"], totals["total"],
-                 data.get("etransfer_email") or None, ts, iid))
+                 data.get("etransfer_email") or None, data.get("reminders"), ts, iid))
             con.execute("DELETE FROM items WHERE invoice_id=?", (iid,))
             _insert_items(con, "items", "invoice_id", iid, items, with_amount=True)
             change = (f" (total {money(old['total_cents'])} → {money(totals['total'])})"
                       if old["total_cents"] != totals["total"] else "")
             add_event(iid, f"Edited by {user['name']}{change}", con)
+            if old["reminders"] != data.get("reminders"):
+                own = R.load(data.get("reminders"))
+                add_event(iid, "Reminders changed to " + ("the default" if own is None else R.describe(own)), con)
             set_status(con, old, new_status)
     g.pop("settings", None)
     return iid
@@ -987,7 +1043,8 @@ def invoice_view(iid):
     return render_template("invoice_view.html", inv=inv, items=items, payments=payments, events=events,
                            smtp=smtp_ready(), today=today().isoformat(), acts=allowed(inv),
                            share_ids=share_ids, shared_people=shared_people, ad_users=ad_users,
-                           mail_subject=mail_subject, mail_text=mail_text)
+                           mail_subject=mail_subject, mail_text=mail_text, bank_pending=bank_pending(iid),
+                           rem_list=reminder_list(inv), rem_own=inv["reminders"] is not None)
 
 
 @app.post("/invoices/<int:iid>/share")
@@ -1059,11 +1116,17 @@ def payment_add(iid):
     except (L.LifecycleError, ValueError) as e:
         return refuse(iid, f"Payment not saved: {e}")
     method = request.form.get("method") if request.form.get("method") in PAY_METHODS else "Other"
+    pend = bank_pending(iid) if method == "Helcim (bank)" else None
+    if pend and pend["amount_cents"] != amount:
+        pend = None
     with db() as con:
-        con.execute("""INSERT INTO payments(invoice_id,method,amount_cents,paid_on,reference,note,created_by,created_at)
-                       VALUES(?,?,?,?,?,?,?,?)""",
+        con.execute("""INSERT INTO payments(invoice_id,method,amount_cents,paid_on,reference,note,created_by,created_at,
+                       helcim_transaction_id) VALUES(?,?,?,?,?,?,?,?,?)""",
                     (iid, method, amount, paid_on, request.form.get("reference", "").strip(),
-                     request.form.get("note", "").strip(), current_user()["id"], now_iso()))
+                     request.form.get("note", "").strip(), current_user()["id"], now_iso(),
+                     pend["helcim_transaction_id"] if pend else None))
+        if pend:            # the Bank payment on its way is this one: don't record it again when it clears
+            con.execute("UPDATE pending_bank SET status='cleared', resolved_at=? WHERE id=?", (now_iso(), pend["id"]))
         set_status(con, inv, new_status, f"{money(amount)} {method} payment recorded by {current_user()['name']}",
                    paid_delta=amount)
     flash(f"{money(amount)} payment recorded.", "ok")
@@ -1098,7 +1161,7 @@ def invoice_duplicate(iid):
     s = settings()
     day = today()
     data = {k: inv[k] for k in ("client_name", "client_email", "client_phone", "client_address", "tax_name",
-                                 "tax_rate", "notes", "terms", "etransfer_email")}
+                                 "tax_rate", "notes", "terms", "etransfer_email", "reminders")}
     data.update(issue_date=day.isoformat(),
                 due_date=(day + timedelta(days=int(s["default_due_days"] or 0))).isoformat(),
                 discount_cents=inv["discount_cents"], number="", save_client=False)
@@ -1128,22 +1191,27 @@ def invoice_delete(iid):
 # --------------------------------------------------------------------------
 
 
-def invoice_email_parts(inv, for_preview=False):
+EMAIL_KINDS = {"invoice": ("email_subject", "email_body"), "reminder": ("reminder_subject", "reminder_body"),
+               "overdue": ("overdue_subject", "overdue_body")}
+
+
+def invoice_email_parts(inv, for_preview=False, kind="invoice"):
     """Subject, plain text and HTML for an invoice email: the message from Settings plus a full summary."""
     s = settings()
+    subject_key, body_key = EMAIL_KINDS[kind]
     items = q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (inv["id"],))
     payments = q("SELECT * FROM payments WHERE invoice_id=? ORDER BY paid_on, id", (inv["id"],))
-    message = fill_template(s["email_body"], inv)
+    message = fill_template(s[body_key], inv)
     ctx = dict(inv=inv, items=items, payments=payments, message=message, link=public_url(inv),
-               balance=L.balance(L.Invoice.from_row(inv)), etransfer=etransfer_email_for(inv),
+               balance=L.balance(L.Invoice.from_row(inv)), bank_pending=bank_pending(inv["id"]), etransfer=etransfer_email_for(inv),
                logo_src=(url_for("uploads", name=s["logo"]) if for_preview else "cid:logo") if s["logo"] else "")
-    return (fill_template(s["email_subject"], inv), render_template("email_invoice.txt", **ctx),
+    return (fill_template(s[subject_key], inv), render_template("email_invoice.txt", **ctx),
             render_template("email_invoice.html", **ctx))
 
 
-def send_invoice_email(inv, to):
+def send_invoice_email(inv, to, kind="invoice"):
     s = settings()
-    subject, text, html = invoice_email_parts(inv)
+    subject, text, html = invoice_email_parts(inv, kind=kind)
     send_email(to, subject, text, reply_to=s["business_email"] or None, html=html,
                logo_path=os.path.join(UPLOAD_DIR, s["logo"]) if s["logo"] else None)
 
@@ -1151,8 +1219,9 @@ def send_invoice_email(inv, to):
 @app.route("/invoices/<int:iid>/email-preview")
 @login_required()
 def invoice_email_preview(iid):
+    kind = request.args.get("kind") if request.args.get("kind") in EMAIL_KINDS else "invoice"
     inv = get_invoice(iid)
-    subject, _, html = invoice_email_parts(inv, for_preview=True)
+    subject, _, html = invoice_email_parts(inv, for_preview=True, kind=kind)
     return html.replace("<title></title>", f"<title>{escape_html(subject)}</title>", 1)
 
 
@@ -1263,7 +1332,7 @@ def public_invoice(token):
         add_event(inv["id"], "Client opened the invoice link")
     items, payments = invoice_bundle(inv["id"])
     return render_template("public_invoice.html", inv=inv, items=items, payments=payments, preview=preview,
-                           just_paid=request.args.get("paid") == "1", bank_pending=request.args.get("pending") == "1",
+                           just_paid=request.args.get("paid") == "1", bank_pending=bank_pending(inv["id"]),
                            public=True)
 
 
@@ -1276,6 +1345,8 @@ def helcim_start(token):
     inv = public_invoice_or_404(token)
     if not helcim_ready():
         return jsonify(error="Card payments are not available."), 404
+    if bank_pending(inv["id"]):
+        return jsonify(error="A bank payment for this invoice is already on its way. There's no need to pay again."), 400
     if not L.client_can_pay_online(state(inv)):
         return jsonify(error="This invoice can't be paid online right now."), 400
     due = L.balance(state(inv))
@@ -1477,9 +1548,15 @@ def _record_bank_payment(inv, sess, tid, source, charged, verified):
         return jsonify(error="We couldn't confirm the bank payment automatically. Please don't pay again. "
                              "We'll check it on our side."), 400
     if auth != "APPROVED":
-        x("UPDATE helcim_sessions SET used=1 WHERE id=?", (sess["id"],))
-        add_event(inv["id"], f"Client started a {money(charged)} bank payment (Helcim #{tid}, status "
-                             f"{auth or 'unknown'}). Record it with 'Helcim (bank)' once it clears in Helcim")
+        try:
+            with db() as con:
+                con.execute("INSERT INTO pending_bank(invoice_id,helcim_transaction_id,amount_cents,created_at) "
+                            "VALUES(?,?,?,?)", (inv["id"], tid, charged, now_iso()))
+                con.execute("UPDATE helcim_sessions SET used=1 WHERE id=?", (sess["id"],))
+                add_event(inv["id"], f"Client started a {money(charged)} bank payment (Helcim #{tid}, status "
+                                     f"{auth or 'unknown'}). It's recorded here once it clears", con)
+        except sqlite3.IntegrityError:          # this transaction is already known
+            x("UPDATE helcim_sessions SET used=1 WHERE id=?", (sess["id"],))
         return jsonify(ok=True, pending=True)
     out = L.after_card_payment(state(inv), charged, fee_expected=False)
     note = "Bank payment: can take a few business days to clear. If Helcim shows it returned, remove this payment"
@@ -1499,6 +1576,86 @@ def _record_bank_payment(inv, sess, tid, source, charged, verified):
     except sqlite3.IntegrityError:
         pass
     return jsonify(ok=True)
+
+
+def settle_bank_payment(pend, by="Helcim"):
+    """A Bank payment on its way cleared: record it as a Payment. False if someone else already settled it."""
+    inv = q("SELECT * FROM invoices WHERE id=?", (pend["invoice_id"],), one=True)
+    out = L.after_card_payment(state(inv), pend["amount_cents"], fee_expected=False)
+    tid = pend["helcim_transaction_id"]
+    event = f"Bank payment of {money(pend['amount_cents'])} cleared (Helcim #{tid}), confirmed by {by}"
+    if out.needs_review:
+        event += " - check: may need a refund"
+    try:
+        with db() as con:
+            if not con.execute("UPDATE pending_bank SET status='cleared', resolved_at=? WHERE id=? AND status='pending'",
+                               (now_iso(), pend["id"])).rowcount:
+                return False
+            con.execute("""INSERT INTO payments(invoice_id,method,amount_cents,paid_on,reference,helcim_transaction_id,
+                           note,created_at) VALUES(?,?,?,?,?,?,?,?)""",
+                        (inv["id"], "Helcim (bank)", out.applied_cents, today().isoformat(), f"Helcim #{tid}", tid,
+                         "Bank payment. If Helcim shows it returned, remove this payment", now_iso()))
+            set_status(con, inv, out.status, event, paid_delta=out.applied_cents)
+    except sqlite3.IntegrityError:              # already a Payment
+        x("UPDATE pending_bank SET status='cleared', resolved_at=? WHERE id=?", (now_iso(), pend["id"]))
+        return False
+    return True
+
+
+def fail_bank_payment(pend, why):
+    """A Bank payment on its way didn't go through: the client can pay again."""
+    with db() as con:
+        if not con.execute("UPDATE pending_bank SET status='failed', resolved_at=? WHERE id=? AND status='pending'",
+                           (now_iso(), pend["id"])).rowcount:
+            return False
+        add_event(pend["invoice_id"], f"Bank payment of {money(pend['amount_cents'])} didn't go through (Helcim "
+                                      f"#{pend['helcim_transaction_id']}, {why}). The client can pay again", con)
+    return True
+
+
+def check_bank_payments():
+    """Ask Helcim, at most once an hour each, about Bank payments on their way. No answer leaves them as they are."""
+    if not helcim_token():
+        return
+    hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+    for pend in q("SELECT * FROM pending_bank WHERE status='pending' AND COALESCE(checked_at,created_at)<=?", (hour_ago,)):
+        x("UPDATE pending_bank SET checked_at=? WHERE id=?", (now_iso(), pend["id"]))
+        txn = helcim_get_transaction(pend["helcim_transaction_id"], ach=True)
+        if not txn:
+            continue
+        auth = str(txn.get("statusAuth") or txn.get("status") or "").upper()
+        clearing = str(txn.get("statusClearing") or "").upper()
+        try:
+            same = to_cents(txn.get("amount")) == pend["amount_cents"]
+        except ValueError:
+            same = False
+        if auth in BANK_FAILED or clearing in BANK_FAILED:
+            fail_bank_payment(pend, f"status {clearing if clearing in BANK_FAILED else auth}")
+        elif auth == "APPROVED" and same:
+            settle_bank_payment(pend)
+
+
+@app.post("/invoices/<int:iid>/bank/<int:pid>")
+@login_required()
+def bank_payment_resolve(iid, pid):
+    get_invoice(iid)
+    pend = q("SELECT * FROM pending_bank WHERE id=? AND invoice_id=?", (pid, iid), one=True)
+    if not pend:
+        abort(404)
+    action = request.form.get("action")
+    if action == "cleared":
+        ok = settle_bank_payment(pend, current_user()["name"])
+    elif action == "failed":
+        ok = fail_bank_payment(pend, f"marked by {current_user()['name']}")
+    else:
+        abort(400)
+    if not ok:
+        flash("This bank payment was already settled.", "error")
+    elif action == "cleared":
+        flash(f"{money(pend['amount_cents'])} bank payment recorded.", "ok")
+    else:
+        flash("Marked as not gone through. The client can pay again.", "ok")
+    return redirect(url_for("invoice_view", iid=iid))
 
 
 def _txn_mismatch(txn, charged_cents, sess):
@@ -1941,8 +2098,8 @@ def _email_period_invoice(iid):
 
 
 def start_scheduler(interval=600):
-    """Run monthly billing, then the nightly backup if due, every `interval` seconds in one process
-    (file lock), started per worker."""
+    """Run monthly billing, bank payment checks, Reminders and the nightly backup if due, every `interval`
+    seconds in one process (file lock), started per worker."""
     import fcntl
     import threading
 
@@ -1965,6 +2122,12 @@ def start_scheduler(interval=600):
                         log.info("Monthly billing created invoices %s", made)
                 except Exception:  # noqa: BLE001
                     log.exception("Monthly billing run failed")
+                for job in (check_bank_payments, run_reminders):        # in this order: no Reminder once it cleared
+                    try:
+                        with app.test_request_context(base_url=BASE_URL or "http://localhost/"):
+                            job()
+                    except Exception:  # noqa: BLE001
+                        log.exception("%s failed", job.__name__)
                 try:
                     with app.app_context():
                         backup_if_due()
@@ -1973,6 +2136,93 @@ def start_scheduler(interval=600):
             time.sleep(interval)
 
     threading.Thread(target=loop, daemon=True, name="monthly-billing").start()
+
+
+# --------------------------------------------------------------------------
+# Reminders (reminders.py has the rules; here: settings, sending and what was sent)
+# --------------------------------------------------------------------------
+
+
+def default_reminders():
+    """(offsets, on) from Settings."""
+    s_ = settings()
+    return R.load(s_["reminders_default"]) or (), s_["reminders_enabled"] == "1"
+
+
+def reminders_for(inv):
+    return R.effective(R.load(inv["reminders"]), *default_reminders())
+
+
+def _sent_day(inv):
+    """The day, in the studio, the invoice was first sent."""
+    if not inv["sent_at"]:
+        return None
+    at = datetime.strptime(inv["sent_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    return at.astimezone(_studio_now().tzinfo).date()
+
+
+def reminder_list(inv):
+    """[(label, day, what happened or will happen)] for the invoice page."""
+    due, day_now = date.fromisoformat(inv["due_date"]), today()
+    log_ = {r["offset_days"]: r for r in q("SELECT * FROM reminders_sent WHERE invoice_id=? AND due_date=?",
+                                           (inv["id"], inv["due_date"]))}
+    planned = {o: (day, ok) for o, day, ok in R.schedule(due, reminders_for(inv), _sent_day(inv))}
+    out = []
+    for o in sorted(set(planned) | set(log_)):
+        day, ok = planned.get(o, (R.day_for(due, o), False))
+        if o in log_:
+            what = {"sent": "sent", "failed": "failed"}.get(log_[o]["outcome"], "sending")
+        elif not ok or day + timedelta(days=R.CATCH_UP) < day_now or inv["status"] in (L.PAID, L.VOID):
+            what = "not sent"
+        else:
+            what = "planned"
+        out.append((R.label(o), day.isoformat(), what))
+    return out
+
+
+def run_reminders(now=None):
+    """Email every Reminder that is due. Safe to run any time, from any process: each is claimed before it's sent."""
+    now = now or _studio_now()
+    if not R.in_hours(now.hour) or not smtp_ready():
+        return []
+    sent = []
+    for r in q("SELECT id FROM invoices WHERE status IN (?,?)", L.OPEN_STATUSES):
+        inv = q("SELECT * FROM invoices WHERE id=?", (r["id"],), one=True)      # fresh: it may have just been paid
+        if not inv or not inv["client_email"] or not L.client_should_pay(state(inv)):
+            continue
+        offsets = reminders_for(inv)
+        if not offsets:
+            continue
+        retry_before = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+        done = [d["offset_days"] for d in q("SELECT * FROM reminders_sent WHERE invoice_id=? AND due_date=?",
+                                            (inv["id"], inv["due_date"]))
+                if not (d["outcome"] == "failed" and d["tries"] < R.TRIES and d["at"] <= retry_before)]
+        o = R.due_now(date.fromisoformat(inv["due_date"]), offsets, _sent_day(inv), done, now.date())
+        if o is None or not _claim_reminder(inv, o, retry_before):
+            continue
+        key = (inv["id"], o, inv["due_date"])
+        try:
+            send_invoice_email(inv, inv["client_email"], "overdue" if R.is_overdue_kind(o) else "reminder")
+        except Exception as e:  # noqa: BLE001
+            log.exception("Reminder failed for %s", inv["number"])
+            x("UPDATE reminders_sent SET outcome='failed' WHERE invoice_id=? AND offset_days=? AND due_date=?", key)
+            add_event(inv["id"], f"Reminder ({R.label(o)}) to {inv['client_email']} failed: {e}")
+            continue
+        x("UPDATE reminders_sent SET outcome='sent' WHERE invoice_id=? AND offset_days=? AND due_date=?", key)
+        add_event(inv["id"], f"Reminder ({R.label(o)}) emailed to {inv['client_email']}")
+        sent.append((inv["id"], o))
+    return sent
+
+
+def _claim_reminder(inv, offset, retry_before):
+    """Reserve one Reminder before sending it, so it can't go out twice."""
+    with db() as con:
+        if con.execute("INSERT OR IGNORE INTO reminders_sent(invoice_id,offset_days,due_date,outcome,at) "
+                       "VALUES(?,?,?,'sending',?)", (inv["id"], offset, inv["due_date"], now_iso())).rowcount:
+            return True
+        return bool(con.execute("""UPDATE reminders_sent SET outcome='sending', tries=tries+1, at=? WHERE invoice_id=?
+                                   AND offset_days=? AND due_date=? AND outcome='failed' AND tries<? AND at<=?""",
+                                (now_iso(), inv["id"], offset, inv["due_date"], R.TRIES, retry_before)).rowcount)
 
 
 # --------------------------------------------------------------------------
@@ -2129,6 +2379,13 @@ def settings_page():
                 vals[f"secret_{key}"] = ""
             elif new:
                 vals[f"secret_{key}"] = new
+        if request.form.get("reminders_form"):
+            offsets, rem_errors = R.from_form(request.form.getlist("rem_days"), request.form.getlist("rem_when"))
+            errors += rem_errors
+            vals["reminders_default"] = R.dump(offsets)
+            vals["reminders_enabled"] = "1" if request.form.get("reminders_enabled") else "0"
+            for k in ("reminder_subject", "reminder_body", "overdue_subject", "overdue_body"):
+                vals[k] = request.form.get(k, "").replace("\r\n", "\n").strip() or DEFAULTS[k]
         logo = request.files.get("logo")
         if logo and logo.filename:
             ext = logo.filename.rsplit(".", 1)[-1].lower() if "." in logo.filename else ""
@@ -2154,7 +2411,10 @@ def _settings_context(s_):
     return dict(s=s_, helcim_token=bool(helcim_token()), smtp=smtp_ready(),
                 helcim_source="portainer" if os.environ.get("HELCIM_API_TOKEN", "").strip() else "app",
                 helcim_saved=bool(secret("helcim_token")), smtp_source=smtp_config()["source"],
-                smtp_password_saved=bool(secret("smtp_password")), backup=backup_status())
+                smtp_password_saved=bool(secret("smtp_password")), backup=backup_status(),
+                rem_rows=R.load(s_["reminders_default"]) or (),
+                rem_following=q("SELECT COUNT(*) AS n FROM invoices WHERE status IN (?,?) AND reminders IS NULL",
+                                L.OPEN_STATUSES, one=True)["n"])
 
 
 @app.post("/settings/test-email")

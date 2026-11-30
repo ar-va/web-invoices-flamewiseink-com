@@ -137,6 +137,26 @@ function initHelcimPay() {
   });
 }
 
+// Reminder rows (Settings and the invoice form): add, remove, and no day count for "on the due date"
+function initReminders() {
+  document.querySelectorAll('.rem-editor').forEach(box => {
+    const rows = box.querySelector('.rem-rows'), tpl = box.querySelector('template');
+    const wire = row => {
+      const days = row.querySelector('input'), when = row.querySelector('select');
+      when.addEventListener('change', () => { days.hidden = when.value === 'on'; if (!days.hidden) days.focus(); });
+      row.querySelector('.rem-remove').addEventListener('click', () => row.remove());
+    };
+    rows.querySelectorAll('.rem-row').forEach(wire);
+    box.querySelector('.rem-add').addEventListener('click', () => {
+      const row = tpl.content.firstElementChild.cloneNode(true);
+      rows.appendChild(row); wire(row); row.querySelector('input').focus();
+    });
+  });
+  const custom = document.querySelector('.rem-custom');
+  if (custom) document.querySelectorAll('input[name=reminder_mode]').forEach(r =>
+    r.addEventListener('change', () => { custom.hidden = r.value !== 'custom'; }));
+}
+
 function initScheduleHint(locked) {
   const input = document.getElementById('start_date'), hint = document.getElementById('schedule-hint');
   if (!input || !hint || locked) return;

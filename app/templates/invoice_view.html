@@ -52,6 +52,24 @@
       </div>
     </div>
 
+    {% if bank_pending %}
+    <div class="card next">
+      <h2>Bank payment on its way</h2>
+      <p class="small">{{ bank_pending.amount_cents|money }}, started {{ bank_pending.created_at|localtime }} (Helcim #{{ bank_pending.helcim_transaction_id }}).</p>
+      <p class="small muted">The client isn't asked to pay and gets no reminders meanwhile. The app checks Helcim every hour and records it once it clears. You can also settle it here after checking Helcim.</p>
+      <div class="btn-col">
+        <form method="post" action="{{ url_for('bank_payment_resolve', iid=inv.id, pid=bank_pending.id) }}" onsubmit="return confirm('Record this {{ bank_pending.amount_cents|money }} bank payment as received?')">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="cleared">
+          <button class="btn small full">It cleared: record {{ bank_pending.amount_cents|money }}</button>
+        </form>
+        <form method="post" action="{{ url_for('bank_payment_resolve', iid=inv.id, pid=bank_pending.id) }}" onsubmit="return confirm('Mark this bank payment as not gone through? The client can then pay again.')">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="failed">
+          <button class="btn ghost small full danger">It didn't go through</button>
+        </form>
+      </div>
+    </div>
+    {% endif %}
+
     {% if 'record_payment' in acts %}
     <div class="card">
       <h2>Record a payment</h2>
@@ -108,6 +126,23 @@
     <div class="card">
       <h2>Shared with</h2>
       <p class="small">{{ shared_people|join(', ') }}</p>
+    </div>
+    {% endif %}
+
+    {% if inv.status != 'void' and (rem_list or 'edit' in acts) %}
+    <div class="card">
+      <h2>Reminders <span class="muted small">({{ 'only this invoice' if rem_own else 'default' }})</span></h2>
+      {% if rem_list %}
+      <ul class="plain small">
+        {% for label, day, what in rem_list %}<li>{{ label|capitalize }} · {{ day|datefmt }} <span class="badge {{ {'sent': 'paid', 'failed': 'overdue', 'planned': 'sent', 'sending': 'partial'}.get(what, 'void') }}">{{ what }}</span></li>{% endfor %}
+      </ul>
+      {% else %}<p class="small muted">None.</p>{% endif %}
+      {% if rem_list and not inv.client_email %}<p class="small danger">This invoice has no client email, so reminders can't be sent.</p>
+      {% elif rem_list and not smtp %}<p class="small danger">Email sending isn't set up, so reminders can't be sent.</p>{% endif %}
+      <div class="btn-col">
+        {% if 'edit' in acts %}<a class="btn ghost small" href="{{ url_for('invoice_edit', iid=inv.id) }}#reminders">Add or remove reminders</a>{% endif %}
+        {% if rem_list %}<a class="btn ghost small" href="{{ url_for('invoice_email_preview', iid=inv.id, kind='overdue' if st == 'overdue' else 'reminder') }}" target="_blank" rel="noopener">Preview reminder</a>{% endif %}
+      </div>
     </div>
     {% endif %}
 

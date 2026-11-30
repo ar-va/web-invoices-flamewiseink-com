@@ -22,6 +22,24 @@ def inv(status="sent", total=10000, paid=0, due="2026-12-03", owner=3, shared=()
                      shared_with=frozenset(shared))
 
 
+class BankPaymentOnItsWay(unittest.TestCase):
+    def test_client_is_not_asked_to_pay_again(self):
+        for status, paid in (("sent", 0), ("partial", 2500)):
+            i = inv(status=status, paid=paid)
+            self.assertTrue(L.client_should_pay(i) and L.client_can_pay_online(i))
+            p = L.Invoice(**{**i.__dict__, "bank_pending": True})
+            self.assertFalse(L.client_should_pay(p) or L.client_can_pay_online(p))
+
+    def test_it_is_not_a_payment_yet(self):
+        p = L.Invoice(**{**inv().__dict__, "bank_pending": True})
+        self.assertEqual((L.balance(p), p.status), (10000, "sent"))
+        self.assertIn(L.RECORD_PAYMENT, L.allowed_actions(p, ADMIN))
+
+    def test_nothing_to_pay(self):
+        for status, paid in (("draft", 0), ("void", 0), ("paid", 10000)):
+            self.assertFalse(L.client_should_pay(inv(status=status, paid=paid)))
+
+
 class Reading(unittest.TestCase):
     def test_balance_never_negative(self):
         self.assertEqual(L.balance(inv(total=10000, paid=2500)), 7500)

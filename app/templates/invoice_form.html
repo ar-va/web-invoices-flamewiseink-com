@@ -51,6 +51,14 @@
     </section>
   </div>
 
+  <section class="card" id="reminders">
+    <h2>Reminders <span class="muted small">(emailed to the client until it's paid)</span></h2>
+    <label class="check"><input type="radio" name="reminder_mode" value="default" {% if rem_mode == 'default' %}checked{% endif %}> Use the default: {{ rem_default if rem_default_on else 'off in Settings' }}</label>
+    <label class="check"><input type="radio" name="reminder_mode" value="custom" {% if rem_mode == 'custom' %}checked{% endif %}> Choose for this invoice</label>
+    <div class="rem-custom" {% if rem_mode != 'custom' %}hidden{% endif %}>{% include "_reminders_editor.html" %}</div>
+    <label class="check"><input type="radio" name="reminder_mode" value="none" {% if rem_mode == 'none' %}checked{% endif %}> No reminders for this invoice</label>
+  </section>
+
   <div class="actions">
     <button class="btn">{{ 'Create invoice' if is_new else 'Save changes' }}</button>
     <a class="btn ghost" href="{{ url_for('dashboard') if is_new else url_for('invoice_view', iid=inv.id) }}">Cancel</a>
@@ -59,4 +67,4 @@
 
 <script id="clients-data" type="application/json">{{ clients|tojson }}</script>
 {% endblock %}
-{% block scripts %}<script>initInvoiceForm();</script>{% endblock %}
+{% block scripts %}<script>initInvoiceForm(); initReminders();</script>{% endblock %}

@@ -9,7 +9,7 @@ Flask + SQLite, runs on a Ugreen NAS via Portainer, public at https://invoices.f
 - Push to `main` deploys to production automatically (see "How updates ship"). Run all tests before pushing.
 - Never commit secrets. Passwords, the Helcim token and SMTP settings live in the app's Settings page (stored in the database on the NAS) or in Portainer environment variables.
 - Customer-facing copy says "Flame Wise Tattoo Collective", never "Flame Wise Ink".
-- Use the words in `GLOSSARY.md` (Invoice, Client, Payment, Balance, Monthly billing, Billing period, Shared, Saved item, roles).
+- Use the words in `GLOSSARY.md` (Invoice, Client, Payment, Bank payment on its way, Balance, Reminder, Monthly billing, Billing period, Shared, Saved item, roles).
 - Tests must not depend on today's date (use `A.today()` / `A.now_iso()` in `tests/test_app.py`).
 - The Dockerfile copies `app/*.py`; any new Python module must live in `app/`.
 - Card-payment routes (`/i/<token>/helcim/*`) must always answer JSON and never use HTTP 502/504 (Cloudflare replaces those with its own page).
@@ -22,6 +22,7 @@ pip install -r app/requirements.txt
 python -I -m unittest discover -s tests -p "test_lifecycle.py"
 python -I -m unittest discover -s tests -p "test_billing.py"
 python -I -m unittest discover -s tests -p "test_backup.py"
+python -I -m unittest discover -s tests -p "test_reminders.py"
 python -I tests/test_app.py "$PWD/app" "$(mktemp -d)"
 ```
 
@@ -50,8 +51,10 @@ Only changes under `app/`, `tests/` or the workflow trigger a build. Roll back b
 - `app/lifecycle.py` – every invoice status, balance and permission rule (pure functions; tests in `tests/test_lifecycle.py`).
 - `app/billing.py` – monthly billing period dates (pure; tests in `tests/test_billing.py`).
 - `app/backup.py` – nightly encrypted backups to R2, schedule rules, restore command (no Flask; tests in `tests/test_backup.py`). `BACKUP_…` values come only from Portainer, never the database. Keep old backups readable: never change the `FWBK1` format, add a new one.
+- `app/reminders.py` – which Reminders an invoice gets and when (pure; tests in `tests/test_reminders.py`). `invoices.reminders` is NULL when it follows Settings, otherwise its own list (empty = none). `run_reminders()` in `app.py` claims each one in `reminders_sent` before emailing, so it can't go out twice.
+- Bank payments on their way are in `pending_bank` (`app.py`): check `bank_pending()` before asking a client for money.
 - `app/colors.py` – darkens the accent colour where it carries small text (pure). Use `--accent` for lines and large titles, `--accent-strong` for buttons, links and small text.
-- `app/gunicorn.conf.py` – starts the monthly billing check and the backup check after it (every 10 minutes, one process via a file lock).
+- `app/gunicorn.conf.py` – starts the scheduler: monthly billing, bank payment checks, Reminders, backups (in that order, every 10 minutes, one process via a file lock).
 - `app/templates/` – pages; `_doc.html` is the printable invoice; `email_invoice.html/.txt` are the client emails.
 - `app/static/` – `style.css`, `app.js` (bump `?v=` in `base.html` when changing them).
 

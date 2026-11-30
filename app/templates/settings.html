@@ -108,6 +108,28 @@
     <p class="small muted">Placeholders: {client} {number} {amount} {balance} {total} {due_date} {link} {email} {business}</p>
   </section>
 
+  <section class="card" id="reminders">
+    <h2>Reminders</h2>
+    <input type="hidden" name="reminders_form" value="1">
+    <label class="check"><input type="checkbox" name="reminders_enabled" {% if s.reminders_enabled == '1' %}checked{% endif %}> Email clients these reminders by default until they've paid</label>
+    {% include "_reminders_editor.html" %}
+    <p class="small muted">Sent between 9 am and 8 pm. You can change or remove them on any invoice, and add them to one invoice even when the default is off.
+      Dates more than 2 days ago are skipped, so turning this on doesn't email anyone about old invoices.
+      {{ rem_following }} unpaid invoice{{ '' if rem_following == 1 else 's' }} use{{ 's' if rem_following == 1 else '' }} the default.</p>
+    {% if not smtp %}<p class="small danger">Email sending isn't set up, so reminders can't be sent yet.</p>{% endif %}
+    <div class="grid2">
+      <div>
+        <label>Subject, before and on the due date <input name="reminder_subject" value="{{ s.reminder_subject }}"></label>
+        <label>Message <textarea name="reminder_body" rows="8">{{ s.reminder_body }}</textarea></label>
+      </div>
+      <div>
+        <label>Subject, after the due date <input name="overdue_subject" value="{{ s.overdue_subject }}"></label>
+        <label>Message <textarea name="overdue_body" rows="8">{{ s.overdue_body }}</textarea></label>
+      </div>
+    </div>
+    <p class="small muted">The invoice summary and pay button are added below the message. Placeholders: {client} {number} {amount} {balance} {total} {due_date} {link} {email} {business}</p>
+  </section>
+
   <div class="actions"><button class="btn">Save settings</button></div>
 </form>
 
@@ -141,6 +163,7 @@
 </section>
 {% endblock %}
 {% block scripts %}<script>
+initReminders();
 const p=document.getElementById('accent_picker'),t=document.getElementById('accent_color');
 p.addEventListener('input',()=>t.value=p.value);t.addEventListener('input',()=>{if(/^#[0-9a-f]{6}$/i.test(t.value))p.value=t.value});
 </script>{% endblock %}
