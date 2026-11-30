@@ -46,6 +46,8 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: ./app
+          build-args: |
+            APP_VERSION=${{ steps.img.outputs.tag }}
           push: true
           platforms: linux/amd64
           tags: |
@@ -58,7 +60,7 @@ jobs:
         run: |
           docker run -d --name smoke -p 8000:8000 -e ADMIN_EMAIL=ci@example.com -e ADMIN_PASSWORD=ci-password-123 "$IMAGE"
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8000/healthz; then echo " - healthy"; docker rm -f smoke; exit 0; fi
+            if curl -fsS http://127.0.0.1:8000/healthz; then echo " - healthy"; curl -fsS http://127.0.0.1:8000/version; echo; docker rm -f smoke; exit 0; fi
             sleep 1
           done
           docker logs smoke

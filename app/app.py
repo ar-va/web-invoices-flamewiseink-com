@@ -2144,6 +2144,15 @@ def export_csv():
                     headers={"Content-Disposition": f"attachment; filename=invoices-{today()}.csv"})
 
 
+APP_VERSION = os.environ.get("APP_VERSION", "dev")
+app.jinja_env.globals["APP_VERSION"] = APP_VERSION
+
+
+@app.route("/version")
+def version():
+    return APP_VERSION
+
+
 @app.route("/healthz")
 def healthz():
     q("SELECT 1")

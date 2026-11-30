@@ -259,3 +259,5 @@ body.public main { max-width: 860px; margin: 0 auto; padding: 1.5rem 1rem 3rem; 
 .combo-status { margin: 0 0 .75rem; min-height: 1.2em; color: var(--muted); }
 .combo-status.saved { color: var(--ok); }
 .combo-label { margin-bottom: 0; }
+
+.menu-version { padding: .4rem .75rem .2rem; font-size: .75rem; color: var(--muted); }
