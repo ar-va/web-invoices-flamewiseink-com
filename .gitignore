@@ -3,3 +3,6 @@ __pycache__/
 *.tar.gz
 .env
 data/
+.venv/
+.DS_Store
+.vscode/

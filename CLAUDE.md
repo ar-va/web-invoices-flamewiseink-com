@@ -1,0 +1,59 @@
+# Flame Wise Tattoo Collective – Invoices
+
+Self-hosted invoice app for Flame Wise Tattoo Collective (Toronto tattoo studio).
+Flask + SQLite, runs on a Ugreen NAS via Portainer, public at https://invoices.flamewiseink.com (Cloudflare Tunnel).
+
+## Rules for working in this repo
+
+- Commits are authored as `ARVA <github@ar-va.com>`. Never add `Co-Authored-By` or any Claude/AI attribution lines to commits or PR text.
+- Push to `main` deploys to production automatically (see "How updates ship"). Run all tests before pushing.
+- Never commit secrets. Passwords, the Helcim token and SMTP settings live in the app's Settings page (stored in the database on the NAS) or in Portainer environment variables.
+- Customer-facing copy says "Flame Wise Tattoo Collective", never "Flame Wise Ink".
+- Use the words in `GLOSSARY.md` (Invoice, Client, Payment, Balance, Monthly billing, Billing period, Shared, Saved item, roles).
+- Tests must not depend on today's date (use `A.today()` / `A.now_iso()` in `tests/test_app.py`).
+- The Dockerfile copies `app/*.py`; any new Python module must live in `app/`.
+- Card-payment routes (`/i/<token>/helcim/*`) must always answer JSON and never use HTTP 502/504 (Cloudflare replaces those with its own page).
+
+## Run the tests
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r app/requirements.txt
+python -I -m unittest discover -s tests -p "test_lifecycle.py"
+python -I -m unittest discover -s tests -p "test_billing.py"
+python -I tests/test_app.py "$PWD/app" "$(mktemp -d)"
+```
+
+`test_app.py` is an end-to-end script (Flask test client, Helcim and SMTP mocked). Each section prints `... PASSED`.
+
+## Run it locally
+
+```bash
+source .venv/bin/activate
+cd app && DATA_DIR=/tmp/invoices-dev ADMIN_EMAIL=me@example.com ADMIN_PASSWORD=dev-password-1 FLASK_DEBUG=1 python app.py
+```
+
+Open http://127.0.0.1:8000.
+
+## How updates ship
+
+1. Push to `main`.
+2. GitHub Actions (`.github/workflows/build.yml`): unit + end-to-end tests → build the image → start it and check `/healthz` → push `ghcr.io/ar-va/flamewise-invoices:<sha>` → commit "Deploy <sha>" that updates the `image:` line in `docker-compose.yml`.
+3. Portainer (stack `invoices`, Git source, polling every 5 minutes) pulls the new image. The running version shows at the bottom of the account menu and at `/version`.
+
+Only changes under `app/`, `tests/` or the workflow trigger a build. Roll back by reverting the latest "Deploy …" commit.
+
+## Code map
+
+- `app/app.py` – routes, saving, Helcim (card + bank via HelcimPay.js), email, clients, saved items, monthly billing, sharing, settings.
+- `app/lifecycle.py` – every invoice status, balance and permission rule (pure functions; tests in `tests/test_lifecycle.py`).
+- `app/billing.py` – monthly billing period dates (pure; tests in `tests/test_billing.py`).
+- `app/gunicorn.conf.py` – starts the monthly billing check (every 10 minutes, one process via a file lock).
+- `app/templates/` – pages; `_doc.html` is the printable invoice; `email_invoice.html/.txt` are the client emails.
+- `app/static/` – `style.css`, `app.js` (bump `?v=` in `base.html` when changing them).
+
+## Roles
+
+- Admin: everything; deletes only Draft or Void invoices.
+- Studio Manager (`manager`): all invoices, monthly billing, clients, sharing, removing payments; no settings or accounts.
+- Advertising (`advertising`): own invoices, invoices shared with them, own monthly billing; can't remove payments or delete.
