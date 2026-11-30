@@ -6,7 +6,8 @@ document.addEventListener('click', async (e) => {
   if (!el) return;
   const text = el.value || el.textContent;
   try { await navigator.clipboard.writeText(text); } catch (_) { el.select && el.select(); document.execCommand('copy'); }
-  const old = btn.innerHTML; btn.textContent = 'Copied ✓'; announce('Copied'); setTimeout(() => (btn.innerHTML = old), 1500);
+  const old = btn.innerHTML; btn.textContent = 'Copied ✓'; setTimeout(() => (btn.innerHTML = old), 1500);
+  if (!btn.closest('.pay-panel')) Toasts.show('Copied'); else announce('Copied');
 });
 
 function announce(text) { const el = document.getElementById('announce'); if (el) { el.textContent = ''; setTimeout(() => (el.textContent = text), 50); } }
@@ -381,3 +382,83 @@ document.addEventListener('submit', e => {
   setTimeout(() => { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }, 0);
 });
 window.addEventListener('pageshow', () => document.querySelectorAll('button[aria-busy]').forEach(b => { b.disabled = false; b.removeAttribute('aria-busy'); }));
+
+/* Toasts confirm what just happened. They never cover the next step: each spot on screen is measured against
+   everything in NEXT and the focused field, again after scrolling or moving focus. If every spot would cover
+   something, it goes into the page above the content, or (scrolled down) hides until a spot is free.
+   Errors are never toasts (they stay in the error summary). They wait while the pointer or focus is on them. */
+const Toasts = (function () {
+  const NEXT = '[data-next], main .btn:not(.ghost):not(.outline), .savebar, .card.next, .pay-panel, .error-summary, .todo, .combo-list:not([hidden]), .menu[open] .menu-panel, .main-nav.open';
+  const SPOTS = ['tr', 'br', 'tl', 'bl', 'tc', 'bc'];
+  let host, settled = false;
+  const rects = list => [...list].map(e => e.getBoundingClientRect())
+    .filter(r => r.width && r.height && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth);
+  const area = (a, b, pad) => Math.max(0, Math.min(a.right, b.right + pad) - Math.max(a.left, b.left - pad))
+    * Math.max(0, Math.min(a.bottom, b.bottom + pad) - Math.max(a.top, b.top - pad));
+  function place() {
+    if (!host || !host.childElementCount) return;
+    if (host.dataset.at === 'flow') return;                       // moving it back would make the page jump
+    const keep = rects(document.querySelectorAll(NEXT));
+    const f = document.activeElement;
+    if (f && f !== document.body && f.id !== 'main' && !host.contains(f)) keep.push(...rects([f]));
+    const other = rects([...document.querySelectorAll('a, button, input, select, textarea, summary')].filter(e => !host.contains(e)));
+    if (settled && SPOTS.includes(host.dataset.at)) {             // stay put unless it would cover something
+      const box = host.getBoundingClientRect();
+      if (!keep.some(r => area(box, r, 8) > 0)) return;
+    }
+    let best = null;
+    for (const at of SPOTS) {
+      host.dataset.at = at;
+      const box = host.getBoundingClientRect();
+      if (keep.some(r => area(box, r, 8) > 0)) continue;
+      const cost = other.reduce((s, r) => s + area(box, r, 0), 0);
+      if (!best || cost < best.cost) best = { at, cost };
+      if (!cost) break;
+    }
+    settled = true;
+    if (best) { host.dataset.at = best.at; return; }
+    if (scrollY > 60) { host.dataset.at = 'none'; return; }
+    const main = document.getElementById('main');
+    host.dataset.at = 'flow';
+    main.insertBefore(host, main.firstChild);
+  }
+  function drop(el) {
+    el.remove();
+    if (host.childElementCount) { place(); return; }
+    host.dataset.at = 'tr'; settled = false;
+    document.body.appendChild(host);
+  }
+  function show(text, kind) {
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'toasts'; host.dataset.at = 'tr'; host.setAttribute('role', 'region'); host.setAttribute('aria-label', 'Messages');
+      document.body.appendChild(host);
+      let due = 0;
+      const soon = () => { if (!due) due = setTimeout(() => { due = 0; place(); }, 40); };
+      addEventListener('scroll', soon, { passive: true }); addEventListener('resize', soon); addEventListener('load', soon);
+      if (document.fonts) document.fonts.ready.then(soon);          // text can move when the fonts arrive
+      document.addEventListener('focusin', soon); document.addEventListener('toggle', soon, true);
+    }
+    const el = document.createElement('div'), p = document.createElement('p'), x = document.createElement('button');
+    el.className = 'toast ' + (kind || 'ok'); p.textContent = text;
+    x.type = 'button'; x.textContent = '✕'; x.setAttribute('aria-label', 'Dismiss: ' + text);
+    el.append(p, x); host.appendChild(el);
+    while (host.childElementCount > 3) host.firstElementChild.remove();
+    announce(text); place();
+    let left = Math.max(6000, 3000 + text.length * 60), started = 0, timer = 0;
+    const run = () => { started = Date.now(); timer = setTimeout(() => drop(el), left); };
+    const hold = () => { if (timer) { clearTimeout(timer); timer = 0; left = Math.max(2500, left - (Date.now() - started)); } };
+    const go = () => { if (!timer && !el.matches(':hover') && !el.contains(document.activeElement)) run(); };
+    el.addEventListener('mouseenter', hold); el.addEventListener('mouseleave', go);
+    el.addEventListener('focusin', hold); el.addEventListener('focusout', () => setTimeout(go, 0));
+    x.addEventListener('click', () => { hold(); drop(el); });
+    el.addEventListener('keydown', e => { if (e.key === 'Escape') { hold(); drop(el); } });
+    document.addEventListener('visibilitychange', () => (document.hidden ? hold() : go()));
+    run();
+    return el;
+  }
+  // what the server has to say: in the page without JavaScript, as toasts with it
+  document.querySelectorAll('[data-toast]').forEach(f => { show(f.textContent.trim(), f.dataset.toast); f.remove(); });
+  document.querySelectorAll('.flashes').forEach(f => { if (!f.childElementCount) f.remove(); });
+  return { show, place };
+})();

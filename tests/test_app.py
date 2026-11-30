@@ -6,6 +6,7 @@ os.environ.update(DATA_DIR=tmp, ADMIN_EMAIL="admin@x.ca", ADMIN_PASSWORD="supers
                   HELCIM_API_TOKEN="test-token", BASE_URL="https://invoices.example.ca", TZ="America/Toronto")
 sys.path.insert(0, sys.argv[1])
 import app as A  # noqa
+A._kick = lambda job: None          # receipts are sent by hand in these tests, never from a thread
 
 c = A.app.test_client()
 
@@ -1260,13 +1261,13 @@ def boom_bank():
     order.append("bank"); raise RuntimeError("helcim boom")
 boom_bank.__name__ = "check_bank_payments"
 with mock.patch.object(A, "run_billing", lambda: order.append("billing")), mock.patch.object(A, "check_bank_payments", boom_bank), \
-        mock.patch.object(A, "run_reminders", lambda: order.append("reminders")), \
+        mock.patch.object(A, "run_reminders", lambda: order.append("reminders")), mock.patch.object(A, "run_receipts", lambda: order.append("receipts")), \
         mock.patch.object(A, "backup_if_due", lambda: order.append("backup")), mock.patch.object(A.time, "sleep", side_effect=Stop):
     try:
         started[0]()
     except Stop:
         pass
-assert order == ["billing", "bank", "reminders", "backup"], order
+assert order == ["billing", "bank", "receipts", "reminders", "backup"], order
 # upgrading a database from before this version
 import sqlite3 as _sq
 with A.app.app_context():
@@ -1332,19 +1333,20 @@ assert 'id="ship"' in get("/invoices/new") and 'id="ship"' not in get("/billing/
 with A.app.app_context():
     assert all(r["ship"] == 0 and r["ship_cents"] == 0 for r in A.q("SELECT * FROM invoices WHERE recurring_id IS NOT NULL"))
 import csv as _csv, io as _io
-rows_ = list(_csv.reader(_io.StringIO(get("/export.csv")))); assert rows_[0][-2:] == ["Shipping", "e-Transfer discount"] and rows_[0][10:14] == ["Total", "Paid", "Balance", "Created by"]
-assert {r_[0]: r_[-2] for r_ in rows_}[row(S8)["number"]] == "15.00" and {r_[0]: r_[-2] for r_ in rows_}[row(plain_)["number"]] == "0.00"
+rows_ = list(_csv.reader(_io.StringIO(get("/export.csv")))); assert rows_[0][-4:] == ["Shipping", "e-Transfer discount", "Refunded", "Credit notes"] and rows_[0][10:14] == ["Total", "Paid", "Balance", "Created by"]
+assert {r_[0]: r_[-4] for r_ in rows_}[row(S8)["number"]] == "15.00" and {r_[0]: r_[-4] for r_ in rows_}[row(plain_)["number"]] == "0.00"
 # every stored total adds up
 with A.app.app_context():
     for r_ in A.q("SELECT * FROM invoices"):
         assert r_["total_cents"] == r_["subtotal_cents"] - r_["discount_cents"] + r_["ship_cents"] + r_["tax_cents"], r_["number"]
 # a database from before shipping
 with A.app.app_context():
-    for k_ in A.SHIP_FIELDS + ("etransfer_discount", "credit_cents"):
+    for k_ in A.SHIP_FIELDS + ("etransfer_discount", "credit_cents", "refunded_cents", "credited_cents"):
         A.x(f"ALTER TABLE invoices DROP COLUMN {k_}")
     for tbl in ("items", "catalog"):
         A.x(f"ALTER TABLE {tbl} DROP COLUMN ship_cents")
-    A.x("ALTER TABLE payments DROP COLUMN discount_cents")
+    A.x("ALTER TABLE payments DROP COLUMN discount_cents"); A.x("ALTER TABLE payments DROP COLUMN receipt")
+    A.x("DROP TABLE refunds"); A.x("DROP TABLE credit_notes")
 A.bootstrap(); A.bootstrap()
 assert row(plain_)["ship"] == 0 and row(plain_)["ship_taxable"] == 1; get(f"/invoices/{plain_}"); get(f"/invoices/{plain_}/edit")
 print("SHIPPING TESTS PASSED")
@@ -1397,7 +1399,7 @@ assert r_["status"] == "paid" and r_["paid_cents"] == 11060 and r_["credit_cents
 assert cents(before[0]) - cents(after[0]) == 11300 and cents(after[1]) - cents(before[1]) == 11060         # owed drops by all of it, received by the money
 assert any("$110.60 e-Transfer payment recorded" in e and "$2.40 e-Transfer discount" in e for e in events(E1))
 ep = anon.get(f"/i/{row(E1)['token']}").get_data(as_text=True); assert "Paid in full" in ep and "e-Transfer discount</span><span>-$2.40" in ep and "save $2.40" not in ep
-csvrow = {r_[0]: r_ for r_ in _csv.reader(_io.StringIO(get("/export.csv")))}[row(E1)["number"]]; assert csvrow[10:13] == ["113.00", "110.60", "0.00"] and csvrow[-1] == "2.40"
+csvrow = {r_[0]: r_ for r_ in _csv.reader(_io.StringIO(get("/export.csv")))}[row(E1)["number"]]; assert csvrow[10:13] == ["113.00", "110.60", "0.00"] and csvrow[-3] == "2.40"
 with A.app.app_context(): pid_ = A.q("SELECT id FROM payments WHERE invoice_id=?", (E1,), one=True)["id"]
 post(f"/invoices/{E1}/payments/{pid_}/delete", {}); assert (row(E1)["status"], row(E1)["paid_cents"], row(E1)["credit_cents"]) == ("sent", 0, 0) and offer_of(E1) == (240, 11060)
 # not for other methods, not when short, proportional after another payment, none when paid in full
@@ -1467,3 +1469,230 @@ assert "Shea" not in ad_c.get("/").get_data(as_text=True)
 with A.app.app_context():
     A.save_settings({"smtp_host": ""})
 print("INTERFACE TESTS PASSED")
+
+# --- PDF: content, who can open it, attached to emails ---
+import pdf as PDFM
+assert PDFM.make(dict(title="Invoice", state="Paid", business=["B & <b>"], logo="/nope.png", accent="#df620c", meta=[("a", "b")], bill_to=["\u0531\u0576\u056b <x>"],
+                      lines=[("l" * 400, "n", "1", "$1", "$1")] * 80, totals=[("T", "$1", "grand")], sections=[("H", "a\nb")], footer="f")).startswith(b"%PDF")
+with A.app.app_context():
+    A.save_settings({"smtp_host": "smtp.example.com", "smtp_port": "465", "smtp_security": "ssl", "smtp_from": "team@flamewise.ca", "tax_number": "12345 6789 RT0001",
+                     "attach_pdf": "1", "receipts_enabled": "1", "etransfer_enabled": "1", "etransfer_discount": "0"})
+def pdf_of(path, cl=c, code=200):
+    got = {}
+    with mock.patch.object(A.PDF, "make", side_effect=lambda d: got.update(d) or b"%PDF-x"):
+        r_ = cl.get(path); assert r_.status_code == code, (path, r_.status_code)
+    return got, r_
+D1 = ship_invoice(items=two, **dict(per, client_name="Dia", notes="Thanks", discount="5", etransfer_discount="2.4"))
+d_, r_ = pdf_of(f"/invoices/{D1}/pdf"); num = row(D1)["number"]
+assert r_.mimetype == "application/pdf" and f'Invoice {num}.pdf' in r_.headers["Content-Disposition"] and r_.headers["Cache-Control"] == "private, no-store"
+assert d_["bill_to"][0] == "Dia" and "12345 6789 RT0001" in " ".join(d_["business"]) and ("Invoice #", num) in d_["meta"] and d_["other_title"] == "Shipping"
+assert [l[0] for l in d_["lines"]] == ["Kit", "Print"] and d_["lines"][0][1] == "Shipping $5.00 each"
+tot = {k: v for k, v, _ in d_["totals"]}; m_ = money_of(D1)
+assert tot["Subtotal"] == "$85.00" and tot["Discount"] == "-$5.00" and tot["Shipping"] == "$22.50" and tot["HST (13%)"] == A.money(m_[3]) and tot["Total CAD"] == A.money(m_[4])
+assert any(k.startswith("By e-Transfer") for k in tot) and "Send an Interac" in d_["sections"][0][1] and d_["sections"][1][1] == "Thanks"
+assert c.get(f"/invoices/{D1}/pdf").data.startswith(b"%PDF")
+dtok = row(D1)["token"]; pdf_of(f"/i/{dtok}/pdf", anon, 404)                                              # a draft isn't public
+post(f"/invoices/{D1}/status", {"action": "sent"}); d_, _ = pdf_of(f"/i/{dtok}/pdf", anon); assert d_["bill_to"][0] == "Dia"
+assert "Download PDF" in anon.get(f"/i/{dtok}").get_data(as_text=True) and anon.get("/i/nope/pdf").status_code == 404
+assert anon.get(f"/invoices/{D1}/pdf").status_code == 302 and ad_c.get(f"/invoices/{D1}/pdf").status_code == 403
+def mail(fn):
+    CaptureSMTP.msgs.clear()
+    with mock.patch.object(A.smtplib, "SMTP_SSL", CaptureSMTP): fn()
+    return CaptureSMTP.msgs
+atts = lambda m: [(a.get_filename(), a.get_content()[:4]) for a in m.iter_attachments() if a.get_content_type() == "application/pdf"]
+m = mail(lambda: post(f"/invoices/{D1}/email", {"to": "d@x.ca"}))[0]; assert atts(m) == [(f"Invoice {num}.pdf", b"%PDF")] and "View and pay" in m.get_body(("html",)).get_content()
+with mock.patch.object(A.PDF, "make", side_effect=RuntimeError("no font")):
+    m = mail(lambda: post(f"/invoices/{D1}/email", {"to": "d@x.ca"})); assert len(m) == 1 and atts(m[0]) == []       # the email still goes
+post("/settings", dict(base, mail_form="1", receipts_enabled="on", receipt_subject="", receipt_body=""))
+with A.app.app_context():
+    assert A.settings()["attach_pdf"] == "0" and A.settings()["receipt_subject"] == A.DEFAULTS["receipt_subject"]
+    A.save_settings({"smtp_host": "smtp.example.com", "smtp_port": "465", "smtp_security": "ssl", "smtp_from": "team@flamewise.ca", "tax_number": "12345 6789 RT0001"})
+assert atts(mail(lambda: post(f"/invoices/{D1}/email", {"to": "d@x.ca"}))[0]) == []
+post("/settings", base)
+with A.app.app_context():
+    assert A.settings()["attach_pdf"] == "0"                                                               # a form without that section changes nothing
+    A.save_settings({"attach_pdf": "1", "smtp_host": "smtp.example.com", "smtp_port": "465", "smtp_security": "ssl", "smtp_from": "team@flamewise.ca", "tax_number": "12345 6789 RT0001"})
+assert A.pdf_name("Invoice", 'FW/1"; x') == "Invoice FW-1-x.pdf"
+print("PDF TESTS PASSED")
+
+# --- receipts: asked for, sent once, skipped when they should be ---
+def receipts():
+    with A.app.test_request_context(base_url="https://invoices.example.ca"): return mail(A.run_receipts)
+def rcpt(i):
+    with A.app.app_context(): return [r_["receipt"] for r_ in A.q("SELECT receipt FROM payments WHERE invoice_id=? ORDER BY id", (i,))]
+receipts()
+with A.app.app_context(): A.x("UPDATE payments SET receipt=NULL")
+K1 = disc_invoice("0"); payit(K1, "50", "Cash"); assert rcpt(K1) == ["due"]
+m = receipts(); assert len(m) == 1 and m[0]["To"] == "shea@x.ca" and m[0]["Subject"] == f"Receipt for invoice {row(K1)['number']}" and rcpt(K1) == ["sent"]
+body_ = m[0].get_body(("plain",)).get_content(); html_ = m[0].get_body(("html",)).get_content()
+assert "your payment of $50.00" in body_ and "Payment received" in html_ and "Balance $63.00" in html_ and atts(m[0]) and any("Receipt for $50.00 emailed" in e for e in events(K1))
+assert receipts() == [] and "Receipt emailed" in get(f"/invoices/{K1}")
+post(f"/invoices/{K1}/payments", {"amount": "10", "method": "Cash", "receipt_form": "1", "paid_on": A.today().isoformat()}); assert rcpt(K1)[-1] is None     # box unticked
+post(f"/invoices/{K1}/payments", {"amount": "10", "method": "Cash", "receipt_form": "1", "send_receipt": "1", "paid_on": A.today().isoformat()}); assert rcpt(K1)[-1] == "due"
+with A.app.app_context(): A.x("UPDATE payments SET created_at='2020-01-01 00:00:00' WHERE receipt='due'")
+assert receipts() == [] and rcpt(K1)[-1] == "skipped"                                                      # too old to be news
+with A.app.app_context(): A.save_settings({"receipts_enabled": "0"})
+payit(K1, "5", "Cash"); assert rcpt(K1)[-1] is None
+with A.app.app_context(): A.save_settings({"receipts_enabled": "1"})
+K2 = disc_invoice("0", client_email=""); payit(K2, "5", "Cash"); assert rcpt(K2) == [None]
+with A.app.app_context(): A.save_settings({"smtp_host": ""})
+payit(K1, "5", "Cash"); assert rcpt(K1)[-1] is None
+with A.app.app_context(): A.save_settings({"smtp_host": "smtp.example.com"})
+payit(K1, "5", "Cash")
+with A.app.test_request_context(base_url="https://x.ca"), mock.patch.object(A.smtplib, "SMTP_SSL", side_effect=OSError("down")): assert A.run_receipts() == []
+assert rcpt(K1)[-1] == "failed" and receipts() == []
+with A.app.app_context(): pid_ = A.q("SELECT MAX(id) m FROM payments WHERE invoice_id=?", (K1,), one=True)["m"]
+assert len(mail(lambda: post(f"/invoices/{K1}/payments/{pid_}/receipt", {}))) == 1 and rcpt(K1)[-1] == "sent"
+post(f"/invoices/{K2}/payments/{pid_}/receipt", {}, code=404); assert ad_c.post(f"/invoices/{K1}/payments/{pid_}/receipt", data={"_csrf": at_}).status_code == 403
+os.environ["HELCIM_API_TOKEN"] = "t"; kicks = []
+with mock.patch.object(A, "_kick", kicks.append):
+    i, note, ev = pay_card("Kay", "100.00", fee="0"); assert rcpt(i) == ["due"] and kicks == [A.run_receipts]
+    B9, t9, _ = start_bank("Kim"); helcim_says(amount="40.00", statusAuth="APPROVED"); assert rcpt(B9) == ["due"] and len(kicks) == 2
+    B10, _, _ = start_bank("Kip", status="APPROVED"); assert rcpt(B10) == ["due"]
+os.environ.pop("HELCIM_API_TOKEN"); assert len(receipts()) == 3
+print("RECEIPT TESTS PASSED")
+
+# --- refunds and credit notes ---
+def moves(i):
+    r_ = row(i); return r_["status"], r_["paid_cents"], r_["refunded_cents"], r_["credited_cents"], r_["credit_cents"]
+def bal(i):
+    with A.app.app_context(): return A.balance_of(A.q("SELECT * FROM invoices WHERE id=?", (i,), one=True))
+def notes_of(i):
+    with A.app.app_context(): return [(n["number"], n["amount_cents"], n["tax_cents"], n["reason"]) for n in A.q("SELECT * FROM credit_notes WHERE invoice_id=? ORDER BY id", (i,))]
+def refund(i, amount, reason="Cancelled", **kw): post(f"/invoices/{i}/refund", dict({"amount": amount, "method": "e-Transfer", "reason": reason, "on": A.today().isoformat()}, **kw))
+def credit(i, amount, reason="Correction", **kw): post(f"/invoices/{i}/credit", dict({"amount": amount, "reason": reason, "on": A.today().isoformat()}, **kw))
+def paid_invoice(amount="113.00", method="Cash", pct="0"): i = disc_invoice(pct); payit(i, amount, method); return i
+R1 = paid_invoice(); st_ = owed_stat(); refund(R1, "56.50"); assert moves(R1) == ("paid", 11300, 5650, 5650, 0) and bal(R1) == 0
+n1 = notes_of(R1)[0]; assert n1[1:] == (5650, 650, "Cancelled") and re.fullmatch(r"CN-\d+", n1[0])
+assert cents(st_[1]) - cents(owed_stat()[1]) == 5650 and cents(st_[0]) == cents(owed_stat()[0])            # received drops, nothing is owed again
+vw = get(f"/invoices/{R1}"); assert "Partly refunded" in vw and f"Credit note {n1[0]}" in vw and any("$56.50 e-Transfer refund recorded" in e for e in events(R1))
+refund(R1, "56.51"); assert moves(R1)[2] == 5650 and "more than the $56.50 received" in get(f"/invoices/{R1}")
+refund(R1, "56.50"); assert moves(R1) == ("paid", 11300, 11300, 11300, 0) and [n[2] for n in notes_of(R1)] == [650, 650] and bal(R1) == 0
+rp = anon.get(f"/i/{row(R1)['token']}").get_data(as_text=True); assert "This invoice was refunded" in rp and "Paid in full" not in rp and n1[0] in rp
+assert "Refunded</span>" in get(f"/invoices/{R1}")
+with A.app.app_context(): cid1 = A.q("SELECT id FROM credit_notes WHERE number=?", (n1[0],), one=True)["id"]
+d_, r_ = pdf_of(f"/i/{row(R1)['token']}/credit/{cid1}", anon)
+assert d_["title"] == "Credit note" and ("For invoice", row(R1)["number"]) in d_["meta"] and any(k == "Invoice date" for k, _ in d_["meta"]) and "12345 6789 RT0001" in " ".join(d_["business"])
+assert d_["bill_to"][0] == "Shea" and {k: v for k, v, _ in d_["totals"]} == {"Price credited": "$50.00", "HST credited (13%)": "$6.50", "Total credited CAD": "$56.50"} and "This is a credit note" in d_["sections"][0][1]
+pdf_of(f"/i/{row(K1)['token']}/credit/{cid1}", anon, 404); pdf_of(f"/invoices/{K1}/credit/{cid1}", c, 404); assert ad_c.get(f"/invoices/{R1}/credit/{cid1}").status_code == 403
+d_, _ = pdf_of(f"/invoices/{R1}/pdf"); assert d_["state"] == "Refunded" and any(k.startswith("Refunded ") for k, _, _ in d_["totals"])
+# still owed: the balance is open again, no credit note; they can pay again
+R2 = paid_invoice(); refund(R2, "113.00", still_owed="1"); assert moves(R2) == ("sent", 11300, 11300, 0, 0) and bal(R2) == 11300 and notes_of(R2) == []
+payit(R2, "113.00", "Cash"); assert row(R2)["status"] == "paid" and bal(R2) == 0
+# e-Transfer discount goes back in proportion
+R3 = paid_invoice("110.60", "e-Transfer", "2.4"); assert moves(R3) == ("paid", 11060, 0, 0, 240); refund(R3, "110.60"); assert moves(R3) == ("paid", 11060, 11060, 11300, 0) and notes_of(R3)[0][1:3] == (11300, 1300) and bal(R3) == 0
+# credit note on what's owed
+R4 = disc_invoice("0"); credit(R4, "13.00"); assert moves(R4) == ("sent", 0, 0, 1300, 0) and bal(R4) == 10000 and notes_of(R4)[0][1:3] == (1300, 150)
+assert "Amount due" in anon.get(f"/i/{row(R4)['token']}").get_data(as_text=True) and "$100.00" in anon.get(f"/i/{row(R4)['token']}").get_data(as_text=True)
+assert "for $100.00" in get(f"/invoices/{R4}/email-preview") and "Credit note CN-" in get(f"/invoices/{R4}/email-preview")
+credit(R4, "100.01"); assert moves(R4)[3] == 1300 and "record a refund" in get(f"/invoices/{R4}")
+credit(R4, "100.00"); assert moves(R4) == ("paid", 0, 0, 11300, 0) and sum(n[2] for n in notes_of(R4)) == 1300 and "Nothing left to pay" in anon.get(f"/i/{row(R4)['token']}").get_data(as_text=True)
+# an overdue credit lowers the overdue figure and the report; a card payment takes the lower amount
+# bad input
+R5 = paid_invoice()
+for kw, msg_ in (({"amount": "x"}, "Refund amount"), ({"amount": "0"}, "more than $0"), ({"amount": "5", "reason": " "}, "Refund reason"), ({"amount": "5", "on": "soon"}, "Refund date")):
+    post(f"/invoices/{R5}/refund", dict({"method": "Cash", "reason": "r", "on": A.today().isoformat()}, **kw)); assert msg_ in get(f"/invoices/{R5}"), msg_
+credit(R5, "5"); assert moves(R5) == ("paid", 11300, 0, 0, 0)                                              # nothing owed: use a refund
+# who may, and undoing a mistake
+for cl_, tk_, ok_ in ((mgr_c, mt, True), (ad_c, at_, False)):
+    i = paid_invoice(); r_ = cl_.post(f"/invoices/{i}/refund", data={"_csrf": tk_, "amount": "10", "method": "Cash", "reason": "r", "on": A.today().isoformat()})
+    assert (moves(i)[2] == 1000) is ok_ and r_.status_code == (302 if ok_ else 403)
+    if ok_:
+        with A.app.app_context(): rid = A.q("SELECT id FROM refunds WHERE invoice_id=?", (i,), one=True)["id"]
+        cl_.post(f"/invoices/{i}/refund/{rid}/delete", data={"_csrf": tk_}); assert moves(i)[2] == 1000         # only Admins undo
+        with A.app.app_context(): cid_ = A.q("SELECT id FROM credit_notes WHERE invoice_id=?", (i,), one=True)["id"]
+        post(f"/invoices/{i}/credit/{cid_}/delete", {}); assert moves(i)[3] == 1000 and "belongs to a refund" in get(f"/invoices/{i}")
+        with A.app.app_context(): pid_ = A.q("SELECT id FROM payments WHERE invoice_id=?", (i,), one=True)["id"]
+        post(f"/invoices/{i}/payments/{pid_}/delete", {}); assert moves(i)[1] == 11300 and "Remove the refund first" in get(f"/invoices/{i}")
+        post(f"/invoices/{i}/refund/{rid}/delete", {}); assert moves(i) == ("paid", 11300, 0, 0, 0) and notes_of(i) == []
+# an Advertising account can't refund or credit even its own invoice, and nobody can on a draft
+own = new_invoice(ad_c, at_, "Own"); ad_c.post(f"/invoices/{own}/status", data={"_csrf": at_, "action": "sent"})
+ad_c.post(f"/invoices/{own}/payments", data={"_csrf": at_, "amount": "40", "method": "Cash"}); assert moves(own)[1] == 4000
+for what in ("refund", "credit"):
+    ad_c.post(f"/invoices/{own}/{what}", data={"_csrf": at_, "amount": "5", "method": "Cash", "reason": "r"}); assert moves(own) == ("partial", 4000, 0, 0, 0), what
+assert 'id="refund"' not in ad_c.get(f"/invoices/{own}").get_data(as_text=True) and 'id="refund"' in get(f"/invoices/{own}")
+dr_ = ship_invoice(ship_form=""); credit(dr_, "5"); assert moves(dr_)[3] == 0
+post(f"/invoices/{R5}/refund/99999/delete", {}, code=404); post(f"/invoices/{R5}/credit/99999/delete", {}, code=404)
+R6 = disc_invoice("0"); credit(R6, "13.00")
+with A.app.app_context(): cid_ = A.q("SELECT id FROM credit_notes WHERE invoice_id=?", (R6,), one=True)["id"]
+post(f"/invoices/{R6}/credit/{cid_}/delete", {}); assert moves(R6) == ("sent", 0, 0, 0, 0)
+R7 = paid_invoice(); refund(R7, "113.00", still_owed="1"); payit(R7, "113.00", "Cash")
+with A.app.app_context(): rid = A.q("SELECT id FROM refunds WHERE invoice_id=?", (R7,), one=True)["id"]
+post(f"/invoices/{R7}/refund/{rid}/delete", {}); assert moves(R7)[2] == 11300 and "paid since then" in get(f"/invoices/{R7}")
+# two people at once: the second is refused, nothing is half saved
+R8 = paid_invoice()
+with A.app.test_request_context():
+    stale = A.q("SELECT * FROM invoices WHERE id=?", (R8,), one=True)
+refund(R8, "10")
+with A.app.app_context():
+    try:
+        with A.db() as con: A._move(con, stale, refunded=1000); raise AssertionError("not refused")
+    except A.L.LifecycleError as e: assert "just changed" in str(e)
+# emails: only when asked, with the credit note attached; a mail problem keeps the refund
+R9 = paid_invoice(); m = mail(lambda: refund(R9, "10", email="1")); assert len(m) == 1 and "Credit note CN-" in m[0]["Subject"] and [a[0] for a in atts(m[0])] == [f"Credit note {notes_of(R9)[0][0]}.pdf"]
+assert "We refunded $10.00" in m[0].get_body(("plain",)).get_content() and mail(lambda: refund(R9, "10")) == [] and mail(lambda: refund(R9, "10", email="1", still_owed="1")) == []
+with mock.patch.object(A.smtplib, "SMTP_SSL", side_effect=OSError("down")): refund(R9, "10", email="1")
+assert moves(R9)[2] == 4000 and "couldn&#39;t be sent" in get(f"/invoices/{R9}")
+post(f"/invoices/{R9}/email", {"to": "x@x.ca", "kind": "credit"}) if False else None
+assert mail(lambda: post(f"/invoices/{R9}/email", {"to": "x@x.ca", "kind": "credit"}))[0]["Subject"].startswith("Invoice ")     # not a kind people can pick
+# Void and Back to draft are gone once there's a credit note; edits keep the credit
+R10 = disc_invoice("0"); credit(R10, "13.00"); post(f"/invoices/{R10}/status", {"action": "void"}); post(f"/invoices/{R10}/status", {"action": "reopen"}); assert row(R10)["status"] == "sent"
+sedit(R10, item_desc=["S"], item_qty=["1"], item_price=["200"], item_taxable=["1"], ship_form=""); assert bal(R10) == 22600 - 1300
+csvrow = {r_[0]: r_ for r_ in _csv.reader(_io.StringIO(get("/export.csv")))}[row(R1)["number"]]; assert csvrow[10:13] == ["113.00", "113.00", "0.00"] and csvrow[-2:] == ["113.00", "113.00"]
+print("REFUND + CREDIT NOTE TESTS PASSED")
+
+# --- reports, checked against the database the long way ---
+with A.app.app_context():
+    A.x("DELETE FROM refunds"); A.x("DELETE FROM credit_notes"); A.x("DELETE FROM payments"); A.x("DELETE FROM pending_bank"); A.x("DELETE FROM reminders_sent")
+    A.x("DELETE FROM helcim_sessions"); A.x("DELETE FROM items"); A.x("DELETE FROM events"); A.x("DELETE FROM invoice_shares"); A.x("DELETE FROM invoices")
+day_ = A.today(); old_ = (day_.replace(day=1) - _dt.timedelta(days=40))
+def at_date(i, issue, due=None):
+    with A.app.app_context(): A.x("UPDATE invoices SET issue_date=?, due_date=? WHERE id=?", (issue.isoformat(), (due or issue).isoformat(), i))
+V1 = disc_invoice("2.4", client_name="Ann"); at_date(V1, day_); payit(V1, "110.60"); refund(V1, "55.30")       # 113.00: paid with a 2.40 discount, half refunded
+V2 = disc_invoice("0", client_name="Bob"); at_date(V2, day_, day_ - _dt.timedelta(days=45)); payit(V2, "13.00", "Cash")
+V3 = disc_invoice("0", client_name="Cat"); at_date(V3, old_, day_ - _dt.timedelta(days=100))
+V4 = disc_invoice("0", client_name="Dan"); at_date(V4, day_, day_ + _dt.timedelta(days=5)); credit(V4, "13.00")
+V5 = ship_invoice(ship_form="", client_name="Eve"); at_date(V5, day_)                                         # draft
+V6 = disc_invoice("0", client_name="Fay"); at_date(V6, day_); post(f"/invoices/{V6}/status", {"action": "void"})
+with A.app.test_request_context(): rd = A.report_data(*A.RP.period("this_month", day_)); ag = A.aging_data(day_)
+assert (rd["received"], rd["refunded"], rd["discounts"]) == (12360, 5530, 120) and dict(rd["got"])["e-Transfer"] == {"n": 1, "in": 11060, "out": 5530} and dict(rd["got"])["Cash"]["in"] == 1300
+assert (rd["inv"]["n"], rd["inv"]["total"], rd["inv"]["tax"]) == (3, 33900, 3900) and rd["notes"]["v"] == 5650 + 1300 and rd["notes"]["tax"] == 650 + 150
+assert rd["taxes"] == [("HST", "13", 3900, 800)] and rd["months"][-1][1:] == (33900, 12360 - 5530)
+assert [v for _, v in ag["groups"]] == [10000, 0, 10000, 0, 11300] and ag["total"] == 31300 and ag["clients"][0][0] == "Cat" and dict(ag["clients"])["Dan"]["late"] == 0
+with A.app.test_request_context(): rd2 = A.report_data(old_, old_); assert rd2["inv"]["n"] == 1 and rd2["received"] == 0
+h_ = get("/reports"); assert "$339.00" in h_ and "Over 90 days late" in h_ and "31 to 60 days late" in h_ and "HST 13%" in h_ and 'aria-current="page">This month' in h_
+for q_ in ("?period=last_year", "?from=2026-01-01&to=2026-01-31", "?period=%3Cx%3E"): assert "<x>" not in get("/reports" + q_)
+assert "Choose both days" in get("/reports?from=2026-01-01") and "first day is after" in get("/reports?from=2026-02-01&to=2026-01-01")
+assert mgr_c.get("/reports").status_code == 200 and ad_c.get("/reports").status_code == 403 and ad_c.get("/reports/payments.csv").status_code == 403 and ">Reports</a>" not in ad_c.get("/").get_data(as_text=True)
+pc = list(_csv.reader(_io.StringIO(get("/reports/payments.csv")))); assert [r_[1] for r_ in pc[1:]].count("Refund") == 1 and sum(round(float(r_[5]) * 100) for r_ in pc[1:]) == 12360 - 5530
+for v, want in (("=1+1", "'=1+1"), ("@x", "'@x"), ("+1", "'+1"), ("-5.00", "-5.00"), ("-cmd", "'-cmd"), ("Ann", "Ann"), (None, "")): assert A.csv_safe(v) == want
+V7 = disc_invoice("0", client_name="=HYPERLINK(1)"); assert "'=HYPERLINK(1)" in get("/export.csv") and ",=HYPERLINK" not in get("/export.csv")
+h_ = get("/"); assert re.search(r"Still owed</span><strong>([^<]+)", h_)[1] == A.money(31300 + 11300)
+print("REPORT TESTS PASSED")
+
+# --- HST number, toasts in the page ---
+with A.app.app_context(): A.save_settings({"tax_number": "", "tax_rate": "13", "tax_number_label": "HST #"})
+W1 = disc_invoice("0"); W2 = disc_invoice("0", price="20"); assert "has no HST #" in get(f"/invoices/{W1}") and "has no HST #" not in get(f"/invoices/{W2}")      # under $100
+assert "isn&#39;t on your invoices" in get("/") or "isn't on your invoices" in get("/"); assert "there&#39;s no HST #" in get("/settings") or "there's no HST #" in get("/settings")
+assert "Add it in Settings" not in mgr_c.get("/").get_data(as_text=True) and "Ask an Admin" in mgr_c.get(f"/invoices/{W1}").get_data(as_text=True)
+with A.app.app_context(): A.save_settings({"tax_number": "12345 6789 RT0001"})
+assert "has no HST #" not in get(f"/invoices/{W1}") and "Add it in Settings" not in get("/")
+with A.app.app_context(): A.save_settings({"tax_number": "", "tax_rate": "0"})
+assert "Add it in Settings" not in get("/")
+with A.app.app_context(): A.save_settings({"tax_rate": "13", "tax_number": "12345 6789 RT0001"})
+payit(W1, "10", "Cash"); h_ = get(f"/invoices/{W1}"); assert 'data-toast="ok"' in h_ and 'class="error-summary"' not in h_
+post(f"/invoices/{W1}/payments", {"amount": "9999", "method": "Cash"}); h_ = get(f"/invoices/{W1}"); assert "data-toast" not in h_ and 'class="error-summary"' in h_   # errors stay put
+with A.app.app_context(): A.save_settings({"smtp_host": ""})
+print("HST NUMBER + TOAST TESTS PASSED")
+
+# --- brand fonts: bundled, complete, never from a third party ---
+css = open(os.path.join(sys.argv[1], "static", "style.css")).read()
+for f_ in re.findall(r"url\((fonts/[^)]+)\)", css):
+    assert os.path.getsize(os.path.join(sys.argv[1], "static", f_)) > 4000 and c.get("/static/" + f_).data[:4] == b"wOF2", f_
+assert '--font-title: Montserrat' in css and '--font-text: "Open Sans"' in css and "font-family: var(--font-text)" in css and len(re.findall("@font-face", css)) == 9
+for pg_ in (get("/"), get("/login", 200) if False else anon.get("/login").get_data(as_text=True), anon.get(f"/i/{row(W1)['token']}").get_data(as_text=True)):
+    assert "fonts.googleapis" not in pg_ and "gstatic" not in pg_ and "fonts/open-sans-latin.woff2" in pg_ and "fonts/montserrat-latin.woff2" in pg_
+PDFM._fonts()
+assert PDFM._text("Ann & <b>") == "Ann &amp; &lt;b&gt;" and PDFM._text("Ольга Ż") == "Ольга Ż" and PDFM._text("a\nb") == "a<br/>b"
+assert PDFM._text("A \u0531\u0576\u056b B") == 'A <font name="FB">\u0531\u0576\u056b</font> B' and '<font name="FB-Bold">' in PDFM._text("\u0531", "FW-Bold") and PDFM._text(None) == ""
+print("FONT TESTS PASSED")

@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>{% if get_flashed_messages(category_filter=['error']) %}Error: {% endif %}{% block title %}Invoices{% endblock %} · {{ s.business_name }}</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=10">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='fonts/open-sans-latin.woff2') }}">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='fonts/montserrat-latin.woff2') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=12">
 <style>:root{--accent: {{ s.accent_color }};--accent-strong: {{ accent_strong }};}</style>
 {% block head %}{% endblock %}
 </head>
@@ -22,7 +24,8 @@
   <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="main-nav">Menu</button>
   <nav id="main-nav" class="main-nav" aria-label="Main">
     {% for key, endpoint, label in [('invoices', 'dashboard', 'Invoices'), ('billing', 'plans_page', 'Monthly billing'),
-                                   ('clients', 'clients_page', 'Clients'), ('items', 'catalog_page', 'Saved items')] %}
+                                   ('clients', 'clients_page', 'Clients'), ('items', 'catalog_page', 'Saved items')]
+                                  + ([('reports', 'reports_page', 'Reports')] if sees_all() else []) %}
       <a href="{{ url_for(endpoint) }}" {% if section == key %}class="active" aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>
@@ -64,13 +67,13 @@
         <h2 id="problem">There's a problem</h2>
         <ul>{% for _c, m in errs %}{% set field = error_field(m) %}<li>{% if field %}<a href="#{{ field }}" data-field="{{ field }}">{{ m }}</a>{% else %}{{ m }}{% endif %}</li>{% endfor %}</ul>
       </div>{% endif %}
-      {% for cat, m in msgs if cat != 'error' %}<div class="flash {{ cat }}" role="status">{{ m }}</div>{% endfor %}
+      {% for cat, m in msgs if cat != 'error' %}<div class="flash {{ cat }}" role="status" data-toast="{{ cat }}">{{ m }}</div>{% endfor %}
     </div>{% endif %}
   {% endwith %}
   {% block content %}{% endblock %}
 </main>
 <div class="sr-only" role="status" aria-live="polite" id="announce"></div>
-<script src="{{ url_for('static', filename='app.js') }}?v=10"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=12"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

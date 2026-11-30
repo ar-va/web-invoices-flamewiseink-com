@@ -4,7 +4,7 @@
 <h1>Settings</h1>
 <div class="with-nav">
 <nav class="side-nav" aria-label="Settings sections">
-  {% for id, label in [('business', 'Business'), ('look', 'Look'), ('defaults', 'Invoice defaults'), ('payments', 'Payments'), ('email', 'Email sending'), ('message', 'Email message'), ('reminders', 'Reminders'), ('backups', 'Backups')] %}<a href="#{{ id }}">{{ label }}</a>{% endfor %}
+  {% for id, label in [('business', 'Business'), ('look', 'Look'), ('defaults', 'Invoice defaults'), ('payments', 'Payments'), ('email', 'Email sending'), ('message', 'Email message'), ('receipts', 'Receipts'), ('reminders', 'Reminders'), ('backups', 'Backups')] %}<a href="#{{ id }}">{{ label }}</a>{% endfor %}
 </nav>
 <div>
 <form method="post" enctype="multipart/form-data" class="settings" data-guard>
@@ -22,6 +22,7 @@
         <label>Tax ID label <input name="tax_number_label" value="{{ s.tax_number_label }}"></label>
         <label>Tax ID (e.g. HST #) <input name="tax_number" value="{{ s.tax_number }}"></label>
       </div>
+      {% if tax_number_missing() %}<p class="small danger" style="grid-column:1/-1">You charge {{ s.tax_name or 'tax' }}, but there's no {{ s.tax_number_label or 'tax number' }} here, so it isn't on your invoices. Clients need it on invoices of $100 or more to claim the tax back.</p>{% endif %}
     </div>
   </section>
 
@@ -119,6 +120,17 @@
     <label>Subject <input name="email_subject" value="{{ s.email_subject }}"></label>
     <label>Body <textarea name="email_body" rows="8">{{ s.email_body }}</textarea></label>
     <p class="small muted">Placeholders: {client} {number} {amount} {balance} {total} {due_date} {link} {email} {business}</p>
+    <input type="hidden" name="mail_form" value="1">
+    <label class="check"><input type="checkbox" name="attach_pdf" {% if s.attach_pdf == '1' %}checked{% endif %}> Attach the invoice as a PDF</label>
+  </section>
+
+  <section class="card" id="receipts">
+    <h2>Receipts</h2>
+    <label class="check"><input type="checkbox" name="receipts_enabled" {% if s.receipts_enabled == '1' %}checked{% endif %}> Email clients a receipt when a payment is recorded</label>
+    <p class="small muted">You can leave it out for a single payment when you record it. Card and bank payments send one by themselves.</p>
+    <label>Subject <input name="receipt_subject" value="{{ s.receipt_subject }}"></label>
+    <label>Message <textarea name="receipt_body" rows="6">{{ s.receipt_body }}</textarea></label>
+    <p class="small muted">Placeholders: {payment} {payment_method} {payment_date} {client} {number} {balance} {business}</p>
   </section>
 
   <section class="card" id="reminders">

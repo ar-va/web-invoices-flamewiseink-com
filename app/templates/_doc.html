@@ -14,7 +14,7 @@
     </div>
     <div class="meta">
       <h2 class="doc-title">{{ s.invoice_title }}</h2>
-      {% if st in ('paid', 'void', 'overdue') %}<p class="doc-state"><span class="{{ st }}">{{ st }}</span></p>{% endif %}
+      {% if doc_state(inv) %}<p class="doc-state"><span class="{{ doc_state(inv) }}">{{ doc_state(inv) }}</span></p>{% endif %}
       <table>
         <tr><th scope="row">Invoice #</th><td>{{ inv.number }}</td></tr>
         <tr><th scope="row">Issued</th><td>{{ inv.issue_date|datefmt }}</td></tr>
@@ -61,7 +61,9 @@
     {% if inv.tax_cents or inv.tax_rate|float > 0 %}<div><span>{{ inv.tax_name or 'Tax' }} ({{ inv.tax_rate|qty }}%)</span><span>{{ inv.tax_cents|money }}</span></div>{% endif %}
     <div class="grand"><span>Total {{ s.currency }}</span><span>{{ inv.total_cents|money }}</span></div>
     {% for p in payments %}<div class="muted"><span>Paid {{ p.paid_on|datefmt }} · {{ p.method }}</span><span>-{{ p.amount_cents|money }}</span></div>{% if p.discount_cents %}<div class="muted"><span>e-Transfer discount</span><span>-{{ p.discount_cents|money }}</span></div>{% endif %}{% endfor %}
-    {% if payments %}<div class="grand"><span>Balance due</span><span>{{ balance|money }}</span></div>{% endif %}
+    {% for r in refunds_of(inv) %}<div class="muted"><span>Refunded {{ r.refunded_on|datefmt }} · {{ r.method }}</span><span>{{ (r.amount_cents + r.discount_back_cents)|money }}</span></div>{% endfor %}
+    {% for c in credits_of(inv) %}<div class="muted"><span>{% if public %}<a href="{{ url_for('public_credit_pdf', token=inv.token, cid=c.id) }}">Credit note {{ c.number }}</a>{% else %}Credit note {{ c.number }}{% endif %}</span><span>-{{ c.amount_cents|money }}</span></div>{% endfor %}
+    {% if payments or inv.credited_cents %}<div class="grand"><span>Balance due</span><span>{{ balance|money }}</span></div>{% endif %}
     {% set offer = etransfer_offer(inv) %}
     {% if offer.discount and inv.status != 'void' and not bank_pending %}<div class="save"><span>By e-Transfer (save {{ offer.discount|money }})</span><span>{{ offer.due|money }}</span></div>{% endif %}
   </div>

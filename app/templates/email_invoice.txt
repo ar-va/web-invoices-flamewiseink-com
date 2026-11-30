@@ -11,7 +11,9 @@ Issued {{ inv.issue_date|datefmt }} · Due {{ inv.due_date|datefmt }}
 {% endif %}{% endif %}{% if inv.tax_cents %}{{ inv.tax_name or 'Tax' }} ({{ inv.tax_rate|qty }}%): {{ inv.tax_cents|money }}
 {% endif %}Total: {{ inv.total_cents|money }} {{ s.currency }}
 {% for p in payments %}Paid {{ p.paid_on|datefmt }}: −{{ p.amount_cents|money }}
-{% endfor %}{% if balance > 0 %}Amount due: {{ balance|money }}{% else %}Paid in full{% endif %}
+{% endfor %}{% for r in refunds_of(inv) %}Refunded {{ r.refunded_on|datefmt }}: {{ (r.amount_cents + r.discount_back_cents)|money }}
+{% endfor %}{% for c in credits_of(inv) %}Credit note {{ c.number }}: −{{ c.amount_cents|money }}
+{% endfor %}{% if balance > 0 %}Amount due: {{ balance|money }}{% elif inv.credited_cents or inv.refunded_cents %}Nothing left to pay{% else %}Paid in full{% endif %}
 
 View {% if balance > 0 and not bank_pending %}and pay {% endif %}online: {{ link }}
 {% if balance > 0 and bank_pending %}Your bank payment of {{ bank_pending.amount_cents|money }} is on its way. There's no need to pay again.

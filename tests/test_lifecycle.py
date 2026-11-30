@@ -22,6 +22,86 @@ def inv(status="sent", total=10000, paid=0, due="2026-12-03", owner=3, shared=()
                      shared_with=frozenset(shared))
 
 
+class RefundsAndCredits(unittest.TestCase):
+    def i(self, **kw):
+        return L.Invoice(**{**inv(total=11300, status="paid", paid=11300).__dict__, **kw})
+
+    def test_refund_with_credit_note_leaves_the_balance_alone(self):
+        self.assertEqual(L.after_refund(self.i(), 5000, False), L.RefundOutcome("paid", 5000, 0))
+        self.assertEqual(L.after_refund(self.i(), 11300, False), L.RefundOutcome("paid", 11300, 0))
+        p = self.i(status="partial", paid_cents=5000)
+        self.assertEqual(L.after_refund(p, 2000, False), L.RefundOutcome("partial", 2000, 0))
+        self.assertEqual(L.after_refund(p, 5000, False).status, "sent")
+        after = self.i(refunded_cents=11300, credited_cents=11300)
+        self.assertEqual((L.balance(after), L.net_paid(after)), (0, 0))
+
+    def test_refund_still_owed_reopens_the_balance(self):
+        self.assertEqual(L.after_refund(self.i(), 11300, True), L.RefundOutcome("sent", 0, 0))
+        self.assertEqual(L.after_refund(self.i(), 300, True), L.RefundOutcome("partial", 0, 0))
+        self.assertEqual(L.balance(self.i(refunded_cents=300)), 300)
+
+    def test_etransfer_discount_goes_back_in_proportion(self):
+        p = self.i(paid_cents=11060, credit_cents=240)
+        self.assertEqual(L.after_refund(p, 11060, False), L.RefundOutcome("paid", 11300, 240))
+        self.assertEqual(L.after_refund(p, 5530, False), L.RefundOutcome("paid", 5650, 120))
+        self.assertEqual(L.after_refund(p, 11060, True), L.RefundOutcome("sent", 0, 240))
+
+    def test_never_more_than_received(self):
+        for inv_, amount in ((self.i(), 11301), (self.i(refunded_cents=11000), 301), (self.i(), 0), (self.i(), -1)):
+            with self.assertRaises(L.LifecycleError):
+                L.after_refund(inv_, amount, False)
+
+    def test_credit_note_on_what_is_owed(self):
+        s = self.i(status="sent", paid_cents=0)
+        self.assertEqual((L.after_credit(s, 1300), L.after_credit(s, 11300)), ("sent", "paid"))
+        self.assertEqual(L.after_credit(self.i(status="partial", paid_cents=10000), 1300), "paid")
+        self.assertEqual(L.balance(self.i(status="sent", paid_cents=0, credited_cents=1300)), 10000)
+        for amount in (0, 11301):
+            with self.assertRaises(L.LifecycleError):
+                L.after_credit(s, amount)
+
+    def test_undo(self):
+        self.assertEqual(L.after_undo(self.i(refunded_cents=5000, credited_cents=5000), 5000, 5000, 0), "paid")
+        self.assertEqual(L.after_undo(self.i(refunded_cents=11060, paid_cents=11060, credited_cents=11300), 11060, 11300, 240), "paid")
+        self.assertEqual(L.after_undo(self.i(status="paid", paid_cents=10000, credited_cents=1300), 0, 1300, 0), "partial")
+        with self.assertRaisesRegex(L.LifecycleError, "paid since"):
+            L.after_undo(self.i(paid_cents=22600, refunded_cents=11300), 11300, 0, 0)
+
+    def test_payments_and_edits_after_a_refund(self):
+        p = self.i(refunded_cents=5000, credited_cents=5000)
+        with self.assertRaisesRegex(L.LifecycleError, "refund first"):
+            L.after_payment_removed(p, 11300)
+        self.assertEqual(L.after_edit(p, 11300), "paid")
+        self.assertEqual(L.after_edit(p, 12000), "partial")
+        with self.assertRaisesRegex(L.LifecycleError, "credited"):
+            L.after_edit(p, 11299)
+        o = self.i(status="sent", refunded_cents=11300)
+        self.assertEqual(L.after_payment(o, 11300), "paid")
+        self.assertEqual(L.after_card_payment(o, 11300).status, "paid")
+
+    def test_who_may(self):
+        for actor, refund in ((ADMIN, True), (MANAGER, True), (AD, False)):
+            self.assertEqual(L.REFUND in L.allowed_actions(self.i(), actor), refund)
+            self.assertEqual(L.CREDIT in L.allowed_actions(self.i(status="sent", paid_cents=0), actor), refund)
+        self.assertNotIn(L.CREDIT, L.allowed_actions(self.i(), ADMIN))
+        self.assertNotIn(L.REFUND, L.allowed_actions(self.i(refunded_cents=11300), ADMIN))
+        for st in ("draft", "void"):
+            self.assertFalse({L.REFUND, L.CREDIT} & L.allowed_actions(self.i(status=st), ADMIN))
+        c = self.i(status="sent", paid_cents=0, credited_cents=100)
+        self.assertFalse({L.VOID_IT, L.REOPEN} & L.allowed_actions(c, ADMIN))
+        self.assertIn(L.UNDO_REFUND, L.allowed_actions(c, ADMIN))
+        self.assertNotIn(L.UNDO_REFUND, L.allowed_actions(c, MANAGER))
+
+    def test_tax_in_credit_notes_adds_up(self):
+        self.assertEqual(L.credit_note_tax(1300, 11300, 0, 0, 5650), 650)
+        self.assertEqual(L.credit_note_tax(1300, 11300, 5650, 650, 5650), 650)
+        self.assertEqual(L.credit_note_tax(0, 11300, 0, 0, 100), 0)
+        done = tax = 0
+        for a in (3333, 3333, 3333, 1301):
+            t = L.credit_note_tax(1300, 11300, done, tax, a); done += a; tax += t
+        self.assertEqual((done, tax), (11300, 1300))
+
+
 class ETransferDiscount(unittest.TestCase):
     def i(self, **kw):
         return L.Invoice(**{**inv(total=11300).__dict__, **kw})
@@ -116,9 +196,9 @@ class Permissions(unittest.TestCase):
         self.assertEqual(A(inv("sent"), AD), {"edit", "email", "void", "reopen", "record_payment"})
         # partly paid: no void, no reopen; only admin/manager remove payments
         self.assertEqual(A(inv("partial", paid=5000), AD), {"edit", "email", "record_payment"})
-        self.assertEqual(A(inv("partial", paid=5000), MANAGER), {"edit", "email", "record_payment", "remove_payment", "share"})
+        self.assertEqual(A(inv("partial", paid=5000), MANAGER), {"edit", "email", "record_payment", "remove_payment", "share", "refund", "credit"})
         # paid: no payments, admin can't delete
-        self.assertEqual(A(inv("paid", paid=10000), ADMIN), {"edit", "email", "remove_payment", "share"})
+        self.assertEqual(A(inv("paid", paid=10000), ADMIN), {"edit", "email", "remove_payment", "share", "refund"})
         # void: only reopen (+ delete for admin)
         self.assertEqual(A(inv("void"), AD), {"reopen"})
         self.assertEqual(A(inv("void"), ADMIN), {"reopen", "delete", "share"})

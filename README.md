@@ -15,7 +15,10 @@ Self-hosted invoice generator for the Ugreen NAS. Runs as one small container (~
 - Reminders: emailed before, on and after the due date until it's paid. Set the default in Settings, change or remove them on any invoice
 - e-Transfer discount: an optional percentage off when the client pays by e-Transfer (default in Settings, changeable per invoice)
 - Shipping: one cost for the order or a cost for each product, with method, address and tracking number
-- CSV export for bookkeeping (Shipping and e-Transfer discount are the last columns)
+- Receipts emailed when a payment is recorded, and invoices attached to emails as PDFs
+- Refunds and credit notes (recorded; you send the money)
+- Reports: tax, received, invoiced, and who owes what
+- CSV export for bookkeeping (the last columns are Shipping, e-Transfer discount, Refunded and Credit notes)
 - Encrypted nightly backups to Cloudflare R2 (optional)
 
 ## How updates work
@@ -85,6 +88,12 @@ These are saved with your invoices (in the data volume), so redeploys don't touc
 4. Card payments record themselves.
 
 Statuses: Draft (client can't open the link yet) → Sent → Partly paid → Paid. Overdue = sent and past due. Void = cancelled.
+
+## Receipts, refunds and reports
+
+- **Receipts:** Settings → Receipts. On by default once email sending is set up. Untick the box on a single payment to leave it out. Receipts more than 2 days late aren't sent.
+- **Refund or credit:** on the invoice page (Admin, Studio Manager). A refund records money given back; send the money itself in Helcim or by e-Transfer. Unless the client still owes it, a credit note is made with its share of the tax. Only Admins can remove one entered by mistake.
+- **Reports:** Admin and Studio Manager. Tax is counted on the invoice date, less credit notes. Check with your accountant before filing.
 
 ## Reminders
 
@@ -167,7 +176,10 @@ To roll back: revert the last "Deploy ..." commit on GitHub.
 - `app/backup.py` – nightly encrypted backups and restore
 - `app/colors.py` – readable version of the accent colour
 - `app/reminders.py` – reminder rules
-- `app/gunicorn.conf.py` – starts the scheduler: monthly billing, bank payments, reminders, backups (every 10 minutes, one process)
+- `app/pdf.py`, `app/fonts/` – PDFs and their fonts (Montserrat, Open Sans, DejaVu Sans; licences in the folder)
+- `app/static/fonts/` – Montserrat and Open Sans for the web (licences in the folder)
+- `app/reports.py` – report periods
+- `app/gunicorn.conf.py` – starts the scheduler: monthly billing, bank payments, receipts, reminders, backups (every 10 minutes, one process)
 - `GLOSSARY.md` – what each invoice term and status means
 - `app/templates/` – pages (`_doc.html` is the invoice layout itself)
 - `app/static/` – styles and scripts
@@ -178,4 +190,5 @@ To roll back: revert the last "Deploy ..." commit on GitHub.
 - `tests/test_billing.py` – billing period date tests
 - `tests/test_backup.py` – backup, encryption, restore and schedule tests
 - `tests/test_reminders.py` – reminder rule tests
+- `tests/test_reports.py` – report period tests
 - `tests/test_app.py` – end-to-end tests through the real pages

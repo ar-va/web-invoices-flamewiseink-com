@@ -5,8 +5,8 @@
 {% set accent_strong = accent_strong or '#bb5003' %}
 {% set ink = '#292525' %}
 {% set muted = '#6e6764' %}
-<body style="margin:0;padding:0;background:#f4f3f2;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:{{ ink }};">
-{# inbox preview text #}<div style="display:none;max-height:0;overflow:hidden;opacity:0;">{% if balance > 0 and bank_pending %}Your bank payment is on its way.{% elif balance > 0 %}{{ balance|money }} due {{ inv.due_date|datefmt }}. Pay by {% if s.etransfer_enabled == '1' %}e-Transfer{% if helcim_ready() %} or online{% endif %}{% else %}opening the invoice{% endif %}.{% else %}Paid in full. Thank you!{% endif %}</div>
+<body style="margin:0;padding:0;background:#f4f3f2;font-family:'Open Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:{{ ink }};">
+{# inbox preview text #}<div style="display:none;max-height:0;overflow:hidden;opacity:0;">{% if receipt %}We received {{ receipt.amount_cents|money }}. Thank you!{% elif balance > 0 and bank_pending %}Your bank payment is on its way.{% elif balance > 0 %}{{ balance|money }} due {{ inv.due_date|datefmt }}. Pay by {% if s.etransfer_enabled == '1' %}e-Transfer{% if helcim_ready() %} or online{% endif %}{% else %}opening the invoice{% endif %}.{% else %}Paid in full. Thank you!{% endif %}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f3f2;padding:24px 12px;">
 <tr><td align="center">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;">
@@ -14,7 +14,7 @@
   <tr><td style="padding:4px 4px 18px;">
     <table role="presentation" cellpadding="0" cellspacing="0"><tr>
       {% if logo_src %}<td style="padding-right:12px;"><img src="{{ logo_src }}" alt="" height="44" style="display:block;height:44px;width:auto;border:0;"></td>{% endif %}
-      <td style="font-size:18px;font-weight:700;">{{ s.business_name }}</td>
+      <td style="font-family:Montserrat,'Open Sans',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;font-size:18px;font-weight:700;">{{ s.business_name }}</td>
     </tr></table>
   </td></tr>
 
@@ -30,12 +30,16 @@
             <div style="font-size:13px;color:{{ muted }};margin-top:6px;">Issued {{ inv.issue_date|datefmt }}<br>Due {{ inv.due_date|datefmt }}</div>
           </td>
           <td valign="top" align="right">
-            {% if balance > 0 %}
+            {% if receipt %}
+            <div style="font-size:13px;color:{{ muted }};">Payment received</div>
+            <div style="font-size:26px;font-weight:700;margin-top:2px;color:#218237;">{{ receipt.amount_cents|money }}</div>
+            <div style="font-size:13px;color:{{ muted }};margin-top:6px;">{{ receipt.paid_on|datefmt }}, {{ receipt.method }}<br>{{ 'Balance ' ~ balance|money if balance > 0 else 'Paid in full' }}</div>
+            {% elif balance > 0 %}
             <div style="font-size:13px;color:{{ muted }};">Amount due</div>
             <div style="font-size:26px;font-weight:700;margin-top:2px;">{{ balance|money }}</div>
             <div style="font-size:13px;color:{{ muted }};margin-top:6px;">{{ s.currency }}</div>
             {% else %}
-            <div style="font-size:16px;font-weight:700;color:#218237;">Paid in full</div>
+            <div style="font-size:16px;font-weight:700;color:#218237;">{{ 'Nothing left to pay' if inv.credited_cents or inv.refunded_cents else 'Paid in full' }}</div>
             {% endif %}
           </td>
         </tr></table>
@@ -53,6 +57,8 @@
           {% if inv.tax_cents %}<tr><td style="padding:6px 0;color:{{ muted }};">{{ inv.tax_name or 'Tax' }} ({{ inv.tax_rate|qty }}%)</td><td align="right" style="padding:6px 0;color:{{ muted }};">{{ inv.tax_cents|money }}</td></tr>{% endif %}
           <tr><td style="padding:8px 0;font-weight:700;">Total</td><td align="right" style="padding:8px 0;font-weight:700;">{{ inv.total_cents|money }}</td></tr>
           {% for p in payments %}<tr><td style="padding:4px 0;color:{{ muted }};">Paid {{ p.paid_on|datefmt }}</td><td align="right" style="padding:4px 0;color:{{ muted }};">−{{ p.amount_cents|money }}</td></tr>{% endfor %}
+          {% for r in refunds_of(inv) %}<tr><td style="padding:4px 0;color:{{ muted }};">Refunded {{ r.refunded_on|datefmt }}</td><td align="right" style="padding:4px 0;color:{{ muted }};">{{ (r.amount_cents + r.discount_back_cents)|money }}</td></tr>{% endfor %}
+          {% for c in credits_of(inv) %}<tr><td style="padding:4px 0;color:{{ muted }};">Credit note {{ c.number }}</td><td align="right" style="padding:4px 0;color:{{ muted }};">−{{ c.amount_cents|money }}</td></tr>{% endfor %}
         </table>
       </td></tr>
       <tr><td style="padding:18px 20px 20px;">

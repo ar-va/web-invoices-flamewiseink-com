@@ -11,18 +11,22 @@
 <div class="view-head no-print">
   <div>
     <a class="back" href="{{ url_for('dashboard') }}">← Invoices</a>
-    <h1>{{ inv.number }} <span class="badge {{ st }}">{{ st|status_label }}</span></h1>
+    <h1>{{ inv.number }} <span class="badge {{ st }}">{{ st|status_label }}</span>{% if inv.refunded_cents %} <span class="badge void">{{ 'Refunded' if doc_state(inv) == 'refunded' else 'Partly refunded' }}</span>{% endif %}</h1>
     <div class="muted">{% if not sees_all() and inv.created_by != current_user().id %}<span class="badge sent">shared with you</span> · {% endif %}{% if inv.recurring_id %}<a href="{{ url_for('plan_view', rid=inv.recurring_id) }}">Monthly billing</a> · {% endif %}{{ inv.client_name }} · {{ inv.total_cents|money }}{% if balance > 0 and inv.status != 'void' %} · <strong class="{{ 'danger' if late }}">{{ balance|money }} {{ ('owed, ' ~ due_words(inv)) if due_words(inv) else 'due' }}</strong>{% endif %}</div>
   </div>
   <div class="btn-row">
     {% if 'edit' in acts %}<a class="btn ghost" href="{{ url_for('invoice_edit', iid=inv.id) }}">Edit</a>{% endif %}
-    <button class="btn ghost" type="button" onclick="window.print()">Print / PDF</button>
+    <a class="btn ghost" href="{{ url_for('invoice_pdf', iid=inv.id) }}" target="_blank" rel="noopener">PDF<span class="sr-only"> (opens in a new tab)</span></a>
+    <button class="btn ghost" type="button" onclick="window.print()">Print</button>
     <form method="post" action="{{ url_for('invoice_duplicate', iid=inv.id) }}" class="inline">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="btn ghost">Duplicate</button>
     </form>
   </div>
 </div>
 
+{% if tax_number_missing(inv) and inv.status != 'void' %}
+<div class="flash warn no-print">This invoice charges {{ inv.tax_name or 'tax' }} but has no {{ s.tax_number_label or 'tax number' }}. Clients need it on invoices of $100 or more to claim the tax back. {% if current_user().role == 'admin' %}<a href="{{ url_for('settings_page') }}#business">Add it in Settings</a>{% else %}Ask an Admin to add it in Settings{% endif %}.</div>
+{% endif %}
 {% if inv.status != 'void' %}
 <ol class="progress no-print" aria-label="Progress">
   <li class="on">Created<span class="sub">{{ inv.issue_date|datefmt }}</span></li>
@@ -57,7 +61,7 @@
       {% endif %}
     </div>
     {% elif inv.status == 'paid' %}
-    <div class="card done"><h2>Paid in full</h2><p class="small">Nothing left to do here.</p></div>
+    <div class="card done"><h2>{{ 'Refunded' if doc_state(inv) == 'refunded' else ('Nothing left to pay' if inv.credited_cents else 'Paid in full') }}</h2><p class="small">Nothing left to do here.</p></div>
     {% endif %}
 
     <div class="card">
@@ -117,6 +121,10 @@
         {% if offer.discount %}<p class="small" id="pay-hint">Includes the {{ offer.discount|money }} e-Transfer discount. It settles the invoice.</p>{% endif %}
         <label>Method <select name="method" id="pay-method">{% for m in PAY_METHODS %}<option>{{ m }}</option>{% endfor %}</select></label>
         <label>Reference <input name="reference" placeholder="e-Transfer ref # (optional)"></label>
+        {% if s.receipts_enabled == '1' and smtp and inv.client_email %}
+        <input type="hidden" name="receipt_form" value="1">
+        <label class="check"><input type="checkbox" name="send_receipt" value="1" checked> Email a receipt to {{ inv.client_email }}</label>
+        {% endif %}
         <button class="btn outline full">Save payment</button>
       </form>
     </div>
@@ -131,6 +139,12 @@
           <strong>{{ p.amount_cents|money }}</strong> · {{ p.method }} · {{ p.paid_on|datefmt }}
           {% if p.discount_cents %}<div class="small muted">{{ p.discount_cents|money }} e-Transfer discount given</div>{% endif %}
           {% if p.reference %}<div class="small muted">{{ p.reference }}</div>{% endif %}
+          {% if p.receipt %}<div class="small muted">Receipt {{ {'sent': 'emailed', 'due': 'on its way', 'sending': 'on its way', 'failed': 'failed', 'skipped': 'not sent'}.get(p.receipt, '') }}</div>{% endif %}
+          {% if smtp and inv.client_email %}
+          <form method="post" action="{{ url_for('payment_receipt', iid=inv.id, pid=p.id) }}" class="inline">
+            <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="link small">{{ 'Email receipt again' if p.receipt == 'sent' else 'Email receipt' }}<span class="sr-only"> for {{ p.amount_cents|money }}</span></button>
+          </form>
+          {% endif %}
           {% if p.note %}<div class="small muted">{{ p.note }}</div>{% endif %}
           {% if 'remove_payment' in acts %}
           <form method="post" action="{{ url_for('payment_delete', iid=inv.id, pid=p.id) }}" class="inline" onsubmit="return confirm('Remove this payment record?')">
@@ -141,6 +155,67 @@
       {% endfor %}
       </ul>
     </div>
+    {% endif %}
+
+    {% set refunds = refunds_of(inv) %}{% set credits = credits_of(inv) %}
+    {% if refunds or credits %}
+    <div class="card">
+      <h2>Refunds and credit notes</h2>
+      <ul class="plain">
+      {% for r in refunds %}
+        <li><strong>{{ r.amount_cents|money }}</strong> refunded · {{ r.method }} · {{ r.refunded_on|datefmt }}
+          <div class="small muted">{{ r.reason }}{% if r.reference %} · {{ r.reference }}{% endif %}{% if not r.credit_note_id %} · still owed{% endif %}</div>
+          {% if 'undo_refund' in acts %}<form method="post" action="{{ url_for('invoice_refund_delete', iid=inv.id, rid=r.id) }}" class="inline" onsubmit="return confirm('Remove this refund record{{ ' and its credit note' if r.credit_note_id }}? Only do this if it was entered by mistake.')"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="link small danger">Remove<span class="sr-only"> {{ r.amount_cents|money }} refund</span></button></form>{% endif %}
+        </li>
+      {% endfor %}
+      {% for c in credits %}
+        <li><a href="{{ url_for('invoice_credit_pdf', iid=inv.id, cid=c.id) }}" target="_blank" rel="noopener">Credit note {{ c.number }}</a> · {{ c.amount_cents|money }} · {{ c.issued_on|datefmt }}
+          <div class="small muted">{{ c.reason }} · includes {{ c.tax_cents|money }} {{ inv.tax_name or 'tax' }}</div>
+          {% if 'undo_refund' in acts and not refunds|selectattr('credit_note_id', 'equalto', c.id)|list %}<form method="post" action="{{ url_for('invoice_credit_delete', iid=inv.id, cid=c.id) }}" class="inline" onsubmit="return confirm('Cancel credit note {{ c.number }}? Only do this if it was made by mistake.')"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="link small danger">Cancel<span class="sr-only"> credit note {{ c.number }}</span></button></form>{% endif %}
+        </li>
+      {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+    {% if 'refund' in acts or 'credit' in acts %}
+    <details class="more" id="refund">
+      <summary>Refund or credit</summary>
+      <div class="inner">
+        {% if 'refund' in acts %}
+        {% set back = inv.paid_cents - inv.refunded_cents %}
+        <form method="post" action="{{ url_for('invoice_refund', iid=inv.id) }}" class="stack" onsubmit="return confirm('Record a refund of $' + this.amount.value + '? Send the money itself in Helcim or by e-Transfer.')">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+          <h3>Refund money received</h3>
+          <p class="small muted">This records the refund. Send the money yourself in Helcim or by e-Transfer.</p>
+          <div class="grid2 tight">
+            <label>Amount <span class="muted">(up to {{ back|money }})</span> <input name="amount" inputmode="decimal" required></label>
+            <label>Date <input type="date" name="on" value="{{ today }}"></label>
+          </div>
+          <label>How it was sent <select name="method">{% for m in PAY_METHODS %}<option>{{ m }}</option>{% endfor %}</select></label>
+          <label>Reason <input name="reason" required maxlength="300" placeholder="e.g. Session cancelled"></label>
+          <label>Reference <span class="muted">(optional)</span> <input name="reference" maxlength="100"></label>
+          <label class="check"><input type="checkbox" name="still_owed" value="1"> The client still owes this money</label>
+          <p class="small muted">Leave it off if they don't: a credit note is made and the tax is credited too.</p>
+          {% if smtp and inv.client_email %}<label class="check"><input type="checkbox" name="email" value="1" checked> Email the credit note to {{ inv.client_email }}</label>{% endif %}
+          <button class="btn ghost full">Record refund</button>
+        </form>
+        {% endif %}
+        {% if 'credit' in acts %}
+        <form method="post" action="{{ url_for('invoice_credit', iid=inv.id) }}" class="stack" {% if 'refund' in acts %}style="border-top:1px solid var(--line);margin-top:1.2rem;padding-top:1.1rem"{% endif %} onsubmit="return confirm('Make a credit note for $' + this.amount.value + '?')">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+          <h3>Lower what's owed</h3>
+          <p class="small muted">Makes a credit note. Nothing is paid back.</p>
+          <div class="grid2 tight">
+            <label>Amount incl. {{ inv.tax_name or 'tax' }} <span class="muted">(up to {{ balance|money }})</span> <input name="amount" inputmode="decimal" required></label>
+            <label>Date <input type="date" name="on" value="{{ today }}"></label>
+          </div>
+          <label>Reason <input name="reason" required maxlength="300" placeholder="e.g. Price correction"></label>
+          {% if smtp and inv.client_email %}<label class="check"><input type="checkbox" name="email" value="1" checked> Email the credit note to {{ inv.client_email }}</label>{% endif %}
+          <button class="btn ghost full">Make credit note</button>
+        </form>
+        {% endif %}
+      </div>
+    </details>
     {% endif %}
 
     {% if 'share' in acts %}

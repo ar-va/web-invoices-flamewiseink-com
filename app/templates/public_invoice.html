@@ -25,9 +25,9 @@
 {% elif paid %}
   <section class="card done done-card no-print" role="status">
     <div class="tick" aria-hidden="true"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></div>
-    <h2>{% if just_paid %}Payment received. {% endif %}Paid in full. Thank you!</h2>
-    <p class="muted">{{ inv.total_cents|money }}{% if inv.paid_at %} · {{ inv.paid_at|localtime }}{% endif %}. Your record is below, ready to print or save.</p>
-    <button type="button" class="btn outline" onclick="window.print()">Print or save as PDF</button>
+    <h2>{% if inv.refunded_cents %}{{ 'This invoice was refunded' if doc_state(inv) == 'refunded' else 'Nothing left to pay' }}{% elif inv.credited_cents and not inv.paid_cents %}Nothing left to pay{% else %}{% if just_paid %}Payment received. {% endif %}Paid in full. Thank you!{% endif %}</h2>
+    <p class="muted">{% if inv.refunded_cents %}{{ inv.refunded_cents|money }} was refunded. {% elif not inv.credited_cents %}{{ inv.total_cents|money }}{% if inv.paid_at %} · {{ inv.paid_at|localtime }}{% endif %}. {% endif %}Your record is below, ready to keep.</p>
+    <a class="btn outline" href="{{ url_for('public_pdf', token=inv.token) }}">Download PDF</a>
   </section>
 {% elif bank_pending %}
   <section class="card done done-card no-print" role="status">
@@ -68,7 +68,7 @@
 </section>
 {% endif %}
 
-<div class="public-tools no-print">{% if s.business_email %}<span class="small muted">Questions? <a href="mailto:{{ s.business_email }}?subject=Invoice%20{{ inv.number|urlencode }}">{{ s.business_email }}</a></span>{% endif %}{% if not paid %}<button type="button" class="link" onclick="window.print()">Print or save as PDF</button>{% endif %}</div>
+<div class="public-tools no-print">{% if s.business_email %}<span class="small muted">Questions? <a href="mailto:{{ s.business_email }}?subject=Invoice%20{{ inv.number|urlencode }}">{{ s.business_email }}</a></span>{% endif %}<span class="btn-row">{% if not paid %}<a href="{{ url_for('public_pdf', token=inv.token) }}">Download PDF</a>{% endif %}<button type="button" class="link" onclick="window.print()">Print</button></span></div>
 <div class="paper">{% include "_doc.html" %}</div>
 {% endif %}
 {% endblock %}

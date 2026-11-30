@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Reports{% endblock %}
+{% block content %}
+<div class="view-head">
+  <div><h1>Reports</h1><p class="muted">{{ first.isoformat()|datefmt }} to {{ last.isoformat()|datefmt }}</p></div>
+  <div class="btn-row"><a class="btn ghost" href="{{ url_for('reports_payments_csv', **{'from': first.isoformat(), 'to': last.isoformat()}) }}">Payments CSV</a><a class="btn ghost" href="{{ url_for('export_csv') }}">All invoices CSV</a></div>
+</div>
+<nav class="tabs" aria-label="Report period" style="margin-bottom:.8rem">
+  {% for key, label in periods %}<a href="?period={{ key }}" {% if name == key %}class="active" aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+</nav>
+<form method="get" class="btn-row" style="align-items:flex-end;margin-bottom:1.3rem">
+  <label style="margin:0">From <input type="date" name="from" id="from" value="{{ first.isoformat() }}"></label>
+  <label style="margin:0">To <input type="date" name="to" value="{{ last.isoformat() }}"></label>
+  <button class="btn ghost">Show these days</button>
+</form>
+
+<div class="stats">
+  <div class="stat"><span>Received{{ ', after refunds' if r.refunded }}</span><strong>{{ (r.received - r.refunded)|money }}</strong></div>
+  <div class="stat"><span>Invoiced</span><strong>{{ r.inv.total|money }}</strong></div>
+  <div class="stat"><span>{{ s.tax_name or 'Tax' }} charged, after credits</span><strong>{{ (r.inv.tax - r.notes.tax)|money }}</strong></div>
+  <div class="stat {% if aging.total %}{{ 'warn' if aging.groups[1:]|sum(attribute=1) }}{% endif %}"><span>Overdue today</span><strong>{{ aging.groups[1:]|sum(attribute=1)|money }}</strong></div>
+</div>
+
+<div class="grid2">
+  <section class="card">
+    <h2>{{ s.tax_name or 'Tax' }}</h2>
+    {% if r.taxes %}
+    <table class="list compact cards"><caption class="sr-only">Tax by rate</caption>
+      <thead><tr><th scope="col">Rate</th><th scope="col" class="r">Charged</th><th scope="col" class="r">Credited</th><th scope="col" class="r">Net</th></tr></thead>
+      <tbody>{% for n, rate, charged, credited in r.taxes %}<tr><th scope="row">{{ n }} {{ rate|qty }}%</th><td data-label="Charged" class="r">{{ charged|money }}</td><td data-label="Credited" class="r">{{ credited|money }}</td><td data-label="Net" class="r"><strong>{{ (charged - credited)|money }}</strong></td></tr>{% endfor %}</tbody>
+    </table>
+    {% else %}<p class="muted">No tax charged in these days.</p>{% endif %}
+    <p class="small muted" style="margin-top:.8rem">Counted on the invoice date, for invoices that were sent, less credit notes by their own date. Void and draft invoices aren't counted. Tax you paid on your own purchases isn't here. Check with your accountant before filing.</p>
+    {% if tax_number_missing() %}<p class="small danger">Your {{ s.tax_number_label or 'tax number' }} isn't in Settings, so it's missing from invoices.</p>{% endif %}
+  </section>
+  <section class="card">
+    <h2>Received</h2>
+    {% if r.got %}
+    <table class="list compact cards"><caption class="sr-only">Payments by method</caption>
+      <thead><tr><th scope="col">Method</th><th scope="col" class="r">Payments</th><th scope="col" class="r">In</th><th scope="col" class="r">Refunded</th></tr></thead>
+      <tbody>{% for m, g in r.got %}<tr><th scope="row">{{ m }}</th><td data-label="Payments" class="r">{{ g.n }}</td><td data-label="In" class="r">{{ g['in']|money }}</td><td data-label="Refunded" class="r">{{ g.out|money }}</td></tr>{% endfor %}
+      <tr><th scope="row">Total</th><td class="hide-s"></td><td data-label="In" class="r"><strong>{{ r.received|money }}</strong></td><td data-label="Refunded" class="r"><strong>{{ r.refunded|money }}</strong></td></tr></tbody>
+    </table>
+    {% else %}<p class="muted">Nothing received in these days.</p>{% endif %}
+  </section>
+  <section class="card">
+    <h2>Invoiced</h2>
+    <ul class="plain">
+      {% for label, v in [('Invoices sent', r.inv.n), ('Items', r.inv.subtotal|money), ('Discounts', '-' ~ r.inv.discount|money), ('Shipping', r.inv.ship|money), (s.tax_name or 'Tax', r.inv.tax|money), ('Total', r.inv.total|money), ('Credit notes (' ~ r.notes.n ~ ')', '-' ~ r.notes.v|money), ('e-Transfer discounts given', '-' ~ r.discounts|money)] %}
+      <li style="display:flex;justify-content:space-between;gap:1rem"><span>{{ label }}</span><strong class="num">{{ v }}</strong></li>{% endfor %}
+    </ul>
+  </section>
+  <section class="card">
+    <h2>Month by month</h2>
+    <table class="list compact cards"><caption class="sr-only">Invoiced and received by month</caption>
+      <thead><tr><th scope="col">Month</th><th scope="col" class="r">Invoiced</th><th scope="col" class="r">Received</th></tr></thead>
+      <tbody>{% for m, a, b in r.months %}<tr><th scope="row">{{ m.strftime('%b %Y') }}</th><td data-label="Invoiced" class="r">{{ a|money }}</td><td data-label="Received" class="r">{{ b|money }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </section>
+</div>
+
+<section class="card">
+  <h2>Who owes what, today</h2>
+  {% if aging.total %}
+  <div class="grid2">
+    <table class="list compact cards"><caption class="sr-only">Owed by age</caption>
+      <thead><tr><th scope="col">Age</th><th scope="col" class="r">Owed</th></tr></thead>
+      <tbody>{% for label, v in aging.groups %}<tr><th scope="row">{{ label }}</th><td data-label="Owed" class="r">{{ v|money }}</td></tr>{% endfor %}<tr><th scope="row">Total</th><td data-label="Owed" class="r"><strong>{{ aging.total|money }}</strong></td></tr></tbody>
+    </table>
+    <table class="list compact cards"><caption class="sr-only">Owed by client</caption>
+      <thead><tr><th scope="col">Client</th><th scope="col" class="r">Late</th><th scope="col" class="r">Owed</th></tr></thead>
+      <tbody>{% for c, v in aging.clients[:50] %}<tr><td><a href="{{ url_for('dashboard', f='all', q=c) }}">{{ c }}</a><span class="sub">{{ v.n }} invoice{{ 's' if v.n != 1 }}, oldest due {{ v.oldest|datefmt }}</span></td><td data-label="Late" class="r {{ 'danger' if v.late }}">{{ v.late|money }}</td><td data-label="Owed" class="r">{{ v.owed|money }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  {% else %}<p class="muted">Nobody owes anything. Nice.</p>{% endif %}
+</section>
+{% endblock %}

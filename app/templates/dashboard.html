@@ -4,6 +4,7 @@
   <h1>{{ greeting() }}, {{ current_user().name.split()[0] }}</h1>
   <p class="muted">{% if stats.overdue %}{{ stats.overdue }} invoice{{ 's' if stats.overdue != 1 }} {{ 'are' if stats.overdue != 1 else 'is' }} past due.{% else %}Nothing is overdue.{% endif %}</p>
 </div>
+{% if current_user().role == 'admin' and tax_number_missing() %}<div class="flash warn">You charge {{ s.tax_name or 'tax' }}, but your {{ s.tax_number_label or 'tax number' }} isn't on your invoices. <a href="{{ url_for('settings_page') }}#business">Add it in Settings</a>.</div>{% endif %}
 <div class="stats">
   <a class="stat" href="?f=open"><span>Still owed</span><strong>{{ stats.outstanding|money }}</strong></a>
   <a class="stat {% if stats.overdue %}warn{% endif %}" href="?f=overdue"><span>Overdue</span><strong>{{ stats.overdue_cents|money }}</strong></a>

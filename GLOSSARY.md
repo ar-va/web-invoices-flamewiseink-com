@@ -56,8 +56,20 @@ _Avoid_: Cash discount, rebate, credit
 What Helcim adds when a Client pays an Invoice online by card. Helcim keeps it, so it's noted on the Payment and never counts toward the Balance. Bank payments and e-Transfers have none.
 _Avoid_: Surcharge, card fee, processing fee
 
+**Refund**:
+Money received on an Invoice given back to the Client. Recorded here; the money itself is sent in Helcim or by e-Transfer. Usually comes with a Credit note. Without one, the Client still owes it.
+_Avoid_: Chargeback, reversal
+
+**Credit note**:
+A numbered document (CN-1001) that lowers what an Invoice asks for, including its share of the tax.
+_Avoid_: Credit memo, adjustment
+
+**Receipt**:
+An email confirming one Payment.
+_Avoid_: Confirmation
+
 **Balance**:
-What the Client still owes on an Invoice: its total minus its Payments and any e-Transfer discount given. Staff pages say Balance; Clients see it as "Amount due" on the pay page and in emails, and "Balance due" on the invoice document.
+What the Client still owes on an Invoice: its total minus Credit notes, its Payments (less Refunds) and any e-Transfer discount given. Staff pages say Balance; Clients see it as "Amount due" on the pay page and in emails, and "Balance due" on the invoice document.
 _Avoid_: Outstanding
 
 ## Invoice status

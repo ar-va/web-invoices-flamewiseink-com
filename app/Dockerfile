@@ -10,6 +10,7 @@ RUN pip install --no-cache-dir --root-user-action=ignore -r requirements.txt
 COPY *.py ./
 COPY templates ./templates
 COPY static ./static
+COPY fonts ./fonts
 VOLUME /data
 EXPOSE 8000
 HEALTHCHECK --interval=60s --timeout=5s --start-period=30s --retries=3 \

@@ -35,7 +35,9 @@ import backup as K
 import billing as B
 import colors as C
 import lifecycle as L
+import pdf as PDF
 import reminders as R
+import reports as RP
 
 # --------------------------------------------------------------------------
 # Config
@@ -130,6 +132,22 @@ DEFAULTS = {
         "The details are below.\n\n"
         "Thank you,\n{business}"
     ),
+    "attach_pdf": "1",
+    "receipts_enabled": "1",
+    "receipt_subject": "Receipt for invoice {number}",
+    "receipt_body": (
+        "Hi {client},\n\n"
+        "Thank you. We received your payment of {payment} for invoice {number}.\n\n"
+        "{business}"
+    ),
+    "credit_subject": "Credit note {credit_number} for invoice {number}",
+    "credit_body": (
+        "Hi {client},\n\n"
+        "{credit_sentence}\n\n"
+        "The credit note is attached for your records.\n\n"
+        "{business}"
+    ),
+    "next_credit_number": "1001",
     "reminders_enabled": "0",
     "reminders_default": R.dump(R.DEFAULT),
     "reminder_subject": "Reminder: invoice {number} is due {due_date}",
@@ -213,6 +231,17 @@ CREATE TABLE IF NOT EXISTS reminders_sent(
   id INTEGER PRIMARY KEY, invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
   offset_days INTEGER NOT NULL, due_date TEXT NOT NULL, outcome TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 1,
   at TEXT NOT NULL, UNIQUE(invoice_id, offset_days, due_date));
+CREATE TABLE IF NOT EXISTS credit_notes(
+  id INTEGER PRIMARY KEY, number TEXT UNIQUE NOT NULL, invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  issued_on TEXT NOT NULL, reason TEXT NOT NULL, amount_cents INTEGER NOT NULL, tax_cents INTEGER NOT NULL,
+  created_by INTEGER, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS refunds(
+  id INTEGER PRIMARY KEY, invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  amount_cents INTEGER NOT NULL, method TEXT NOT NULL, refunded_on TEXT NOT NULL, reason TEXT NOT NULL, reference TEXT,
+  discount_back_cents INTEGER NOT NULL DEFAULT 0, credit_note_id INTEGER REFERENCES credit_notes(id),
+  created_by INTEGER, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_credit_inv ON credit_notes(invoice_id);
+CREATE INDEX IF NOT EXISTS idx_refund_inv ON refunds(invoice_id);
 CREATE INDEX IF NOT EXISTS idx_pending_inv ON pending_bank(invoice_id);
 CREATE INDEX IF NOT EXISTS idx_shares_user ON invoice_shares(user_id);
 CREATE INDEX IF NOT EXISTS idx_items_inv ON items(invoice_id);
@@ -259,12 +288,13 @@ def bootstrap():
                 "reminders TEXT", "ship INTEGER NOT NULL DEFAULT 0", "ship_method TEXT",
                 "ship_cents INTEGER NOT NULL DEFAULT 0", "ship_taxable INTEGER NOT NULL DEFAULT 1", "ship_to TEXT",
                 "ship_tracking TEXT", "ship_mode TEXT", "etransfer_discount TEXT",
-                "credit_cents INTEGER NOT NULL DEFAULT 0"):
+                "credit_cents INTEGER NOT NULL DEFAULT 0", "refunded_cents INTEGER NOT NULL DEFAULT 0",
+                "credited_cents INTEGER NOT NULL DEFAULT 0"):
         if col.split()[0] not in cols:
             con.execute(f"ALTER TABLE invoices ADD COLUMN {col}")
     for table, name, col in (("items", "ship_cents", "INTEGER NOT NULL DEFAULT 0"),
                              ("catalog", "ship_cents", "INTEGER NOT NULL DEFAULT 0"),
-                             ("payments", "discount_cents", "INTEGER NOT NULL DEFAULT 0")):
+                             ("payments", "discount_cents", "INTEGER NOT NULL DEFAULT 0"), ("payments", "receipt", "TEXT")):
         if name not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {col}")
     if "fee" not in {r[1] for r in con.execute("PRAGMA table_info(helcim_sessions)")}:
@@ -568,7 +598,7 @@ def etransfer_offer(inv):
 app.jinja_env.globals["etransfer_offer"] = etransfer_offer
 
 
-def fill_template(template, inv, etransfer=False):
+def fill_template(template, inv, etransfer=False, extra=None):
     """etransfer: the text is e-Transfer instructions, so {amount} is the e-Transfer amount."""
     s = settings()
     due = L.balance(L.Invoice.from_row(inv))
@@ -585,6 +615,7 @@ def fill_template(template, inv, etransfer=False):
         "link": public_url(inv),
         "email": etransfer_email_for(inv),
     }
+    tokens.update(extra or {})
     return re.sub(r"\{(\w+)\}", lambda m: tokens.get(m.group(1), m.group(0)), template or "")
 
 
@@ -723,6 +754,10 @@ def logout():
 # --------------------------------------------------------------------------
 
 
+# The same sum as lifecycle.balance(), for totals in SQL
+OWED_SQL = "MAX(total_cents-credited_cents-(paid_cents-refunded_cents)-credit_cents,0)"
+
+
 @app.route("/")
 @login_required()
 def dashboard():
@@ -753,13 +788,15 @@ def dashboard():
                     WHERE {' AND '.join(where)} ORDER BY i.id DESC LIMIT 500""", args)
     bw = " AND ".join(base_where)
     stats = {
-        "outstanding": q(f"SELECT COALESCE(SUM(MAX(total_cents-paid_cents-credit_cents,0)),0) v FROM invoices i WHERE {bw} AND status IN ({open_in})", base_args, one=True)["v"],
+        "outstanding": q(f"SELECT COALESCE(SUM({OWED_SQL}),0) v FROM invoices i WHERE {bw} AND status IN ({open_in})", base_args, one=True)["v"],
         "overdue": q(f"SELECT COUNT(*) v FROM invoices i WHERE {bw} AND status IN ({open_in}) AND due_date < ?", base_args + [day.isoformat()], one=True)["v"],
         "drafts": q(f"SELECT COUNT(*) v FROM invoices i WHERE {bw} AND status='draft'", base_args, one=True)["v"],
         "paid_month": q(f"""SELECT COALESCE(SUM(p.amount_cents),0) v FROM payments p JOIN invoices i ON i.id=p.invoice_id
                            WHERE {bw} AND p.paid_on >= ?""", base_args + [day.replace(day=1).isoformat()], one=True)["v"],
     }
-    owed_late = q(f"""SELECT COALESCE(SUM(MAX(total_cents-paid_cents-credit_cents,0)),0) v FROM invoices i
+    stats["paid_month"] -= q(f"""SELECT COALESCE(SUM(r.amount_cents),0) v FROM refunds r JOIN invoices i ON i.id=r.invoice_id
+                                 WHERE {bw} AND r.refunded_on >= ?""", base_args + [day.replace(day=1).isoformat()], one=True)["v"]
+    owed_late = q(f"""SELECT COALESCE(SUM({OWED_SQL}),0) v FROM invoices i
                      WHERE {bw} AND status IN ({open_in}) AND due_date < ?""", base_args + [day.isoformat()], one=True)["v"]
     stats["overdue_cents"] = owed_late
     return render_template("dashboard.html", invoices=invoices, stats=stats, f=f, search=search,
@@ -793,13 +830,33 @@ def due_words(inv):
 
 app.jinja_env.globals["due_words"] = due_words
 
+
+def tax_number_missing(inv=None):
+    """Tax is charged but the registration number isn't in Settings. CRA asks for it on invoices of $100 or more."""
+    s = settings()
+    if s["tax_number"].strip():
+        return False
+    if inv is not None:
+        return inv["tax_cents"] > 0 and inv["total_cents"] >= 10000
+    return Decimal(s["tax_rate"] or "0") > 0 if _is_number(s["tax_rate"]) else False
+
+
+def _is_number(v):
+    try:
+        return Decimal(str(v)).is_finite()
+    except InvalidOperation:
+        return False
+
+
+app.jinja_env.globals["tax_number_missing"] = tax_number_missing
+
 # Which field a form error is about, so the error summary can link to it
 ERROR_FIELDS = (("Client name", "client_name"), ("Client email", "client_email"), ("Issue date", "issue_date"),
                 ("Due date", "due_date"), ("Line ", "items"), ("Add at least one line", "items"), ("Discount", "discount"),
                 ("Shipping cost", "ship_cost"), ("Reminder", "reminders"), ("Use at most", "reminders"),
                 ("e-Transfer discount", "etransfer_discount"), ("Tax rate", "tax_rate"), ("tax rate", "tax_rate"),
                 ("Invoice number", "number"), ("Next invoice number", "next_number"), ("Accent", "accent_color"),
-                ("Email port", "smtp_port"), ("Default due days", "default_due_days"), ("Wrong email", "email"))
+                ("Email port", "smtp_port"), ("Refund", "refund"), ("Credit", "credit"), ("Report dates", "from"), ("Default due days", "default_due_days"), ("Wrong email", "email"))
 
 
 def error_field(message):
@@ -1303,10 +1360,12 @@ def payment_add(iid):
                     (iid, method, amount, paid_on, request.form.get("reference", "").strip(),
                      request.form.get("note", "").strip(), current_user()["id"], now_iso(),
                      pend["helcim_transaction_id"] if pend else None, credit))
+        _want_receipt(con, inv, not request.form.get("receipt_form") or request.form.get("send_receipt") == "1")
         if pend:            # the Bank payment on its way is this one: don't record it again when it clears
             con.execute("UPDATE pending_bank SET status='cleared', resolved_at=? WHERE id=?", (now_iso(), pend["id"]))
         set_status(con, inv, new_status, f"{money(amount)} {method} payment recorded by {current_user()['name']}"
                    + (f" ({money(credit)} e-Transfer discount)" if credit else ""), paid_delta=amount, credit_delta=credit)
+    _kick(run_receipts)
     flash(f"{money(amount)} payment recorded." + (f" The {money(credit)} e-Transfer discount was applied." if credit else ""), "ok")
     return redirect(url_for("invoice_view", iid=iid))
 
@@ -1320,9 +1379,9 @@ def payment_delete(iid, pid):
         abort(404)
     try:
         L.require(state(inv), actor(), L.REMOVE_PAYMENT)
+        new_status = L.after_payment_removed(state(inv), p["amount_cents"] + p["discount_cents"])
     except L.LifecycleError as e:
         return refuse(iid, e)
-    new_status = L.after_payment_removed(state(inv), p["amount_cents"] + p["discount_cents"])
     with db() as con:
         con.execute("DELETE FROM payments WHERE id=?", (pid,))
         set_status(con, inv, new_status,
@@ -1371,35 +1430,498 @@ def invoice_delete(iid):
 
 
 EMAIL_KINDS = {"invoice": ("email_subject", "email_body"), "reminder": ("reminder_subject", "reminder_body"),
-               "overdue": ("overdue_subject", "overdue_body")}
+               "overdue": ("overdue_subject", "overdue_body"), "receipt": ("receipt_subject", "receipt_body"),
+               "credit": ("credit_subject", "credit_body")}
+BY_HAND = ("invoice", "reminder", "overdue")        # the kinds a person can send or preview from the invoice page
 
 
-def invoice_email_parts(inv, for_preview=False, kind="invoice"):
+def invoice_email_parts(inv, for_preview=False, kind="invoice", extra=None, receipt=None):
     """Subject, plain text and HTML for an invoice email: the message from Settings plus a full summary."""
     s = settings()
     subject_key, body_key = EMAIL_KINDS[kind]
     items = q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (inv["id"],))
     payments = q("SELECT * FROM payments WHERE invoice_id=? ORDER BY paid_on, id", (inv["id"],))
-    message = fill_template(s[body_key], inv)
+    message = fill_template(s[body_key], inv, extra=extra)
     ctx = dict(inv=inv, items=items, payments=payments, message=message, link=public_url(inv),
                balance=L.balance(L.Invoice.from_row(inv)), bank_pending=bank_pending(inv["id"]), etransfer=etransfer_email_for(inv),
-               offer=etransfer_offer(inv),
+               offer=etransfer_offer(inv), receipt=receipt,
                logo_src=(url_for("uploads", name=s["logo"]) if for_preview else "cid:logo") if s["logo"] else "")
-    return (fill_template(s[subject_key], inv), render_template("email_invoice.txt", **ctx),
+    return (fill_template(s[subject_key], inv, extra=extra), render_template("email_invoice.txt", **ctx),
             render_template("email_invoice.html", **ctx))
 
 
-def send_invoice_email(inv, to, kind="invoice"):
+def send_invoice_email(inv, to, kind="invoice", extra=None, receipt=None, files=None):
     s = settings()
-    subject, text, html = invoice_email_parts(inv, kind=kind)
+    subject, text, html = invoice_email_parts(inv, kind=kind, extra=extra, receipt=receipt)
+    files = list(files or [])
+    if not files and s["attach_pdf"] == "1":
+        try:
+            files = [(pdf_name("Invoice", inv["number"]), invoice_pdf_bytes(inv))]
+        except Exception:  # noqa: BLE001 - the email matters more than its attachment
+            log.exception("No PDF for %s", inv["number"])
     send_email(to, subject, text, reply_to=s["business_email"] or None, html=html,
-               logo_path=os.path.join(UPLOAD_DIR, s["logo"]) if s["logo"] else None)
+               logo_path=os.path.join(UPLOAD_DIR, s["logo"]) if s["logo"] else None, files=files)
+
+
+# --------------------------------------------------------------------------
+# PDF
+# --------------------------------------------------------------------------
+
+
+def pdf_name(kind, number):
+    return f"{kind} {re.sub(r'[^A-Za-z0-9_-]+', '-', number)}.pdf"
+
+
+def _pdf_base(inv, title, state_, footer):
+    s = settings()
+    accent = s["accent_color"] if re.fullmatch(r"#[0-9a-fA-F]{6}", s["accent_color"] or "") else "#df620c"
+    return {"title": title, "state": state_, "accent": accent, "footer": footer,
+            "logo": os.path.join(UPLOAD_DIR, s["logo"]) if s["logo"] else "",
+            "business": [s["business_name"], s["business_address"], s["business_phone"], s["business_email"],
+                         s["business_website"], f"{s['tax_number_label']} {s['tax_number']}" if s["tax_number"] else ""],
+            "bill_to": [inv["client_name"], inv["client_address"], inv["client_email"], inv["client_phone"]],
+            "other_title": "", "other": []}
+
+
+def invoice_pdf_bytes(inv):
+    s = settings()
+    items, payments = invoice_bundle(inv["id"])
+    bal, offer, tax = L.balance(L.Invoice.from_row(inv)), etransfer_offer(inv), inv["tax_name"] or "Tax"
+    d = _pdf_base(inv, s["invoice_title"], status_label(doc_state(inv)) if doc_state(inv) else "", f"{s['invoice_title']} {inv['number']}")
+    d["meta"] = [("Invoice #", inv["number"]), ("Issued", datefmt(inv["issue_date"])), ("Due", datefmt(inv["due_date"])),
+                 ("Balance due", money(bal))]
+    if inv["ship"]:
+        here = "pickup" in (inv["ship_method"] or "").lower()
+        d.update(other_title="Shipping", other=[inv["ship_to"] or ("" if here else inv["client_address"]), inv["ship_method"],
+                                                f"Tracking: {inv['ship_tracking']}" if inv["ship_tracking"] else ""])
+    d["lines"] = []
+    for it in items:
+        notes = [] if it["taxable"] or not inv["tax_cents"] else [f"No {tax}"]
+        if inv["ship"] and inv["ship_mode"] == "items" and it["ship_cents"]:
+            notes.append(f"Shipping {money(it['ship_cents'])}" + ("" if float(it["qty"]) == 1 else " each"))
+        d["lines"].append((it["description"], ", ".join(notes), fmt_qty(it["qty"]), money(it["unit_cents"]), money(it["amount_cents"])))
+    t = [("Subtotal", money(inv["subtotal_cents"]), "")]
+    if inv["discount_cents"]:
+        t.append(("Discount", f"-{money(inv['discount_cents'])}", ""))
+    if inv["ship"]:
+        t.append(("Shipping", money(inv["ship_cents"]), ""))
+    if inv["tax_cents"] or float(inv["tax_rate"] or 0) > 0:
+        t.append((f"{tax} ({fmt_qty(inv['tax_rate'])}%)", money(inv["tax_cents"]), ""))
+    t.append((f"Total {s['currency']}", money(inv["total_cents"]), "grand"))
+    for p in payments:
+        t.append((f"Paid {datefmt(p['paid_on'])}, {p['method']}", f"-{money(p['amount_cents'])}", ""))
+        if p["discount_cents"]:
+            t.append(("e-Transfer discount", f"-{money(p['discount_cents'])}", ""))
+    for r in refunds_of(inv):
+        t.append((f"Refunded {datefmt(r['refunded_on'])}, {r['method']}", money(r["amount_cents"] + r["discount_back_cents"]), ""))
+    for c in credits_of(inv):
+        t.append((f"Credit note {c['number']}", f"-{money(c['amount_cents'])}", ""))
+    if payments or credits_of(inv):
+        t.append(("Balance due", money(bal), "grand"))
+    pay = bal > 0 and inv["status"] != L.VOID and not bank_pending(inv["id"])
+    if pay and offer["discount"]:
+        t.append((f"By e-Transfer (save {money(offer['discount'])})", money(offer["due"]), "save"))
+    d["totals"] = t
+    how = []
+    if pay and s["etransfer_enabled"] == "1":
+        how.append(fill_template(s["etransfer_instructions"], inv, True))
+    if pay and helcim_ready():
+        how.append(f"Pay {'by card or bank' if s['helcim_fee'] == '1' else 'by credit or debit card'} online: {public_url(inv)}")
+    d["sections"] = [("How to pay", "\n".join(how)), ("", inv["notes"]), ("", inv["terms"])]
+    return PDF.make(d)
+
+
+def credit_pdf_bytes(inv, note):
+    """What Canada's credit note rules ask for: that it is one, both names, the registration number, the dates, the tax."""
+    s, tax = settings(), inv["tax_name"] or "Tax"
+    d = _pdf_base(inv, "Credit note", "", f"Credit note {note['number']} for invoice {inv['number']}")
+    d["meta"] = [("Credit note #", note["number"]), ("Date", datefmt(note["issued_on"])), ("For invoice", inv["number"]),
+                 ("Invoice date", datefmt(inv["issue_date"]))]
+    net = note["amount_cents"] - note["tax_cents"]
+    d["lines"] = [(note["reason"], f"Credit for invoice {inv['number']}", "1", money(net), money(net))]
+    d["totals"] = [("Price credited", money(net), ""), (f"{tax} credited ({fmt_qty(inv['tax_rate'])}%)", money(note["tax_cents"]), ""),
+                   (f"Total credited {s['currency']}", money(note["amount_cents"]), "grand")]
+    d["sections"] = [("", f"This is a credit note. It lowers invoice {inv['number']} by {money(note['amount_cents'])}"
+                          + (f", including {money(note['tax_cents'])} {tax}." if note["tax_cents"] else "."))]
+    return PDF.make(d)
+
+
+def _send_pdf(data, name):
+    return Response(data, mimetype="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"',
+                                                             "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex"})
+
+
+@app.route("/invoices/<int:iid>/pdf")
+@login_required()
+def invoice_pdf(iid):
+    inv = get_invoice(iid)
+    return _send_pdf(invoice_pdf_bytes(inv), pdf_name("Invoice", inv["number"]))
+
+
+@app.route("/invoices/<int:iid>/credit/<int:cid>")
+@login_required()
+def invoice_credit_pdf(iid, cid):
+    inv = get_invoice(iid)
+    note = q("SELECT * FROM credit_notes WHERE id=? AND invoice_id=?", (cid, iid), one=True)
+    if not note:
+        abort(404)
+    return _send_pdf(credit_pdf_bytes(inv, note), pdf_name("Credit note", note["number"]))
+
+
+@app.route("/i/<token>/pdf")
+def public_pdf(token):
+    inv = public_invoice_or_404(token)
+    if inv["status"] == L.DRAFT and not can_see(inv):
+        abort(404)
+    return _send_pdf(invoice_pdf_bytes(inv), pdf_name("Invoice", inv["number"]))
+
+
+@app.route("/i/<token>/credit/<int:cid>")
+def public_credit_pdf(token, cid):
+    inv = public_invoice_or_404(token)
+    note = q("SELECT * FROM credit_notes WHERE id=? AND invoice_id=?", (cid, inv["id"]), one=True)
+    if not note:
+        abort(404)
+    return _send_pdf(credit_pdf_bytes(inv, note), pdf_name("Credit note", note["number"]))
+
+
+# --------------------------------------------------------------------------
+# Receipts
+# --------------------------------------------------------------------------
+
+
+def _want_receipt(con, inv, wanted=True):
+    """Mark the Payment just added so a receipt is emailed. In the caller's transaction."""
+    if wanted and inv["client_email"] and settings()["receipts_enabled"] == "1" and smtp_ready():
+        con.execute("UPDATE payments SET receipt='due' WHERE id=(SELECT MAX(id) FROM payments WHERE invoice_id=?)", (inv["id"],))
+
+
+def _kick(job):
+    """Run a job now, without making the person wait. The scheduler runs it again later if this is cut short."""
+    import threading
+
+    def go():
+        try:
+            with app.test_request_context(base_url=BASE_URL or "http://localhost/"):
+                job()
+        except Exception:  # noqa: BLE001
+            log.exception("%s failed", job.__name__)
+
+    threading.Thread(target=go, daemon=True, name=job.__name__).start()
+
+
+def run_receipts():
+    """Email every receipt that is due, each claimed first so it can't go out twice."""
+    if not smtp_ready():
+        return []
+    sent = []
+    old = (datetime.now(timezone.utc) - timedelta(hours=48)).strftime("%Y-%m-%d %H:%M:%S")
+    for p in q("SELECT * FROM payments WHERE receipt='due'"):
+        state_ = "sending" if p["created_at"] > old else "skipped"
+        with db() as con:
+            if not con.execute("UPDATE payments SET receipt=? WHERE id=? AND receipt='due'", (state_, p["id"])).rowcount:
+                continue
+        if state_ == "sending" and send_receipt(p):
+            sent.append(p["id"])
+    return sent
+
+
+def send_receipt(p):
+    inv = q("SELECT * FROM invoices WHERE id=?", (p["invoice_id"],), one=True)
+    extra = {"payment": money(p["amount_cents"]), "payment_method": p["method"], "payment_date": datefmt(p["paid_on"])}
+    try:
+        send_invoice_email(inv, inv["client_email"], "receipt", extra=extra, receipt=p)
+    except Exception as e:  # noqa: BLE001
+        log.exception("Receipt failed for %s", inv["number"])
+        x("UPDATE payments SET receipt='failed' WHERE id=?", (p["id"],))
+        add_event(inv["id"], f"Receipt for {money(p['amount_cents'])} to {inv['client_email']} failed: {e}")
+        return False
+    x("UPDATE payments SET receipt='sent' WHERE id=?", (p["id"],))
+    add_event(inv["id"], f"Receipt for {money(p['amount_cents'])} emailed to {inv['client_email']}")
+    return True
+
+
+@app.post("/invoices/<int:iid>/payments/<int:pid>/receipt")
+@login_required()
+def payment_receipt(iid, pid):
+    inv = get_invoice(iid)
+    p = q("SELECT * FROM payments WHERE id=? AND invoice_id=?", (pid, iid), one=True)
+    if not p:
+        abort(404)
+    if not inv["client_email"] or not smtp_ready():
+        flash("Receipt: add a client email and set up email sending first.", "error")
+    elif send_receipt(p):
+        flash(f"Receipt emailed to {inv['client_email']}.", "ok")
+    else:
+        flash("Receipt: the email couldn't be sent. Try again in a few minutes.", "error")
+    return redirect(url_for("invoice_view", iid=iid))
+
+
+# --------------------------------------------------------------------------
+# Refunds and credit notes (recorded here; the money itself is sent back in Helcim or by e-Transfer)
+# --------------------------------------------------------------------------
+
+
+def refunds_of(inv):
+    return q("SELECT * FROM refunds WHERE invoice_id=? ORDER BY refunded_on, id", (inv["id"],))
+
+
+def credits_of(inv):
+    return q("SELECT * FROM credit_notes WHERE invoice_id=? ORDER BY issued_on, id", (inv["id"],))
+
+
+def doc_state(inv):
+    """The word stamped on the document, or ''."""
+    st = display_status(inv)
+    i = L.Invoice.from_row(inv)
+    if i.refunded_cents and L.net_paid(i) == 0 and L.balance(i) == 0:
+        return "refunded"
+    return st if st in (L.PAID, L.VOID, "overdue") else ""
+
+
+app.jinja_env.globals.update(refunds_of=refunds_of, credits_of=credits_of, doc_state=doc_state)
+
+
+def _reversal_form(what):
+    """(amount, date, reason) from the refund or credit form; LifecycleError says what to fix."""
+    try:
+        amount = to_cents(request.form.get("amount"))
+    except ValueError as e:
+        raise L.LifecycleError(f"{what} amount: {e}.") from None
+    try:
+        on = date.fromisoformat(request.form.get("on") or today().isoformat())
+    except ValueError:
+        raise L.LifecycleError(f"{what} date: choose a date.") from None
+    reason = request.form.get("reason", "").strip()[:300]
+    if not reason:
+        raise L.LifecycleError(f"{what} reason: say what it's for. It's printed on the credit note.")
+    return amount, on.isoformat(), reason
+
+
+def _add_credit_note(con, inv, amount, on, reason):
+    before = con.execute("SELECT COALESCE(SUM(amount_cents),0), COALESCE(SUM(tax_cents),0) FROM credit_notes WHERE invoice_id=?",
+                         (inv["id"],)).fetchone()
+    tax = L.credit_note_tax(inv["tax_cents"], inv["total_cents"], before[0], before[1], amount)
+    row = con.execute("SELECT value FROM settings WHERE key='next_credit_number'").fetchone()
+    n = int(row[0]) if row else int(DEFAULTS["next_credit_number"])
+    while con.execute("SELECT 1 FROM credit_notes WHERE number=?", (f"CN-{n}",)).fetchone():
+        n += 1
+    con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('next_credit_number',?)", (str(n + 1),))
+    cid = con.execute("INSERT INTO credit_notes(number,invoice_id,issued_on,reason,amount_cents,tax_cents,created_by,created_at) "
+                      "VALUES(?,?,?,?,?,?,?,?)", (f"CN-{n}", inv["id"], on, reason, amount, tax, current_user()["id"], now_iso())).lastrowid
+    return cid, f"CN-{n}"
+
+
+def _move(con, inv, refunded=0, credited=0):
+    """Change the refund and credit totals, unless someone else changed them since this page was loaded."""
+    if not con.execute("UPDATE invoices SET refunded_cents=refunded_cents+?, credited_cents=credited_cents+? "
+                       "WHERE id=? AND refunded_cents=? AND credited_cents=? AND paid_cents=?",
+                       (refunded, credited, inv["id"], inv["refunded_cents"], inv["credited_cents"], inv["paid_cents"])).rowcount:
+        raise L.LifecycleError("This invoice just changed. Check it and try again.")
+
+
+@app.post("/invoices/<int:iid>/refund")
+@login_required()
+def invoice_refund(iid):
+    inv = get_invoice(iid)
+    try:
+        L.require(state(inv), actor(), L.REFUND)
+        amount, on, reason = _reversal_form("Refund")
+        out = L.after_refund(state(inv), amount, request.form.get("still_owed") == "1")
+        method = request.form.get("method") if request.form.get("method") in PAY_METHODS else "Other"
+        with db() as con:
+            cid, number = _add_credit_note(con, inv, out.credit_note_cents, on, reason) if out.credit_note_cents else (None, "")
+            con.execute("""INSERT INTO refunds(invoice_id,amount_cents,method,refunded_on,reason,reference,discount_back_cents,
+                           credit_note_id,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                        (iid, amount, method, on, reason, request.form.get("reference", "").strip()[:100], out.discount_back_cents,
+                         cid, current_user()["id"], now_iso()))
+            _move(con, inv, refunded=amount, credited=out.credit_note_cents)
+            set_status(con, inv, out.status, f"{money(amount)} {method} refund recorded by {current_user()['name']}: {reason}"
+                       + (f" (credit note {number})" if number else " (still owed)"), credit_delta=-out.discount_back_cents)
+    except L.LifecycleError as e:
+        return refuse(iid, e)
+    flash(f"{money(amount)} refund recorded." + (f" Credit note {number} was made." if number else ""), "ok")
+    _email_credit(iid, cid, f"We refunded {money(amount)} for invoice {inv['number']}.")
+    return redirect(url_for("invoice_view", iid=iid))
+
+
+@app.post("/invoices/<int:iid>/credit")
+@login_required()
+def invoice_credit(iid):
+    inv = get_invoice(iid)
+    try:
+        L.require(state(inv), actor(), L.CREDIT)
+        amount, on, reason = _reversal_form("Credit")
+        new_status = L.after_credit(state(inv), amount)
+        with db() as con:
+            cid, number = _add_credit_note(con, inv, amount, on, reason)
+            _move(con, inv, credited=amount)
+            set_status(con, inv, new_status, f"Credit note {number} for {money(amount)} by {current_user()['name']}: {reason}")
+    except L.LifecycleError as e:
+        return refuse(iid, e)
+    flash(f"Credit note {number} for {money(amount)} was made.", "ok")
+    _email_credit(iid, cid, f"We lowered invoice {inv['number']} by {money(amount)}.")
+    return redirect(url_for("invoice_view", iid=iid))
+
+
+def _email_credit(iid, cid, sentence):
+    """Email the Credit note, if asked to. A failed email never undoes what was recorded."""
+    inv = q("SELECT * FROM invoices WHERE id=?", (iid,), one=True)
+    if not cid or request.form.get("email") != "1" or not inv["client_email"] or not smtp_ready():
+        return
+    note = q("SELECT * FROM credit_notes WHERE id=?", (cid,), one=True)
+    try:
+        send_invoice_email(inv, inv["client_email"], "credit", extra={"credit_number": note["number"], "credit_sentence": sentence},
+                           files=[(pdf_name("Credit note", note["number"]), credit_pdf_bytes(inv, note))])
+    except Exception as e:  # noqa: BLE001
+        log.exception("Credit note email failed")
+        flash(f"Credit note {note['number']} was saved, but the email couldn't be sent: {e}", "error")
+        return
+    add_event(iid, f"Credit note {note['number']} emailed to {inv['client_email']}")
+
+
+@app.post("/invoices/<int:iid>/refund/<int:rid>/delete")
+@login_required()
+def invoice_refund_delete(iid, rid):
+    inv = get_invoice(iid)
+    r = q("SELECT * FROM refunds WHERE id=? AND invoice_id=?", (rid, iid), one=True)
+    if not r:
+        abort(404)
+    note = q("SELECT * FROM credit_notes WHERE id=?", (r["credit_note_id"],), one=True) if r["credit_note_id"] else None
+    try:
+        L.require(state(inv), actor(), L.UNDO_REFUND)
+        amount = note["amount_cents"] if note else 0
+        new_status = L.after_undo(state(inv), r["amount_cents"], amount, r["discount_back_cents"])
+        with db() as con:
+            _move(con, inv, refunded=-r["amount_cents"], credited=-amount)
+            con.execute("DELETE FROM refunds WHERE id=?", (rid,))
+            if note:
+                con.execute("DELETE FROM credit_notes WHERE id=?", (note["id"],))
+            set_status(con, inv, new_status, f"{money(r['amount_cents'])} refund removed by {current_user()['name']}"
+                       + (f" (credit note {note['number']} cancelled)" if note else ""), credit_delta=r["discount_back_cents"])
+    except L.LifecycleError as e:
+        return refuse(iid, e)
+    flash("Refund removed.", "ok")
+    return redirect(url_for("invoice_view", iid=iid))
+
+
+@app.post("/invoices/<int:iid>/credit/<int:cid>/delete")
+@login_required()
+def invoice_credit_delete(iid, cid):
+    inv = get_invoice(iid)
+    note = q("SELECT * FROM credit_notes WHERE id=? AND invoice_id=?", (cid, iid), one=True)
+    if not note:
+        abort(404)
+    try:
+        L.require(state(inv), actor(), L.UNDO_REFUND)
+        if q("SELECT 1 FROM refunds WHERE credit_note_id=?", (cid,), one=True):
+            raise L.LifecycleError("This credit note belongs to a refund. Remove the refund instead.")
+        new_status = L.after_undo(state(inv), 0, note["amount_cents"], 0)
+        with db() as con:
+            _move(con, inv, credited=-note["amount_cents"])
+            con.execute("DELETE FROM credit_notes WHERE id=?", (cid,))
+            set_status(con, inv, new_status, f"Credit note {note['number']} cancelled by {current_user()['name']}")
+    except L.LifecycleError as e:
+        return refuse(iid, e)
+    flash(f"Credit note {note['number']} cancelled.", "ok")
+    return redirect(url_for("invoice_view", iid=iid))
+
+
+# --------------------------------------------------------------------------
+# Reports (Admin + Studio Manager)
+# --------------------------------------------------------------------------
+
+
+@app.route("/reports")
+@login_required(*SEE_ALL_ROLES)
+def reports_page():
+    name, first, last, problem = RP.chosen(request.args, today())
+    if problem:
+        flash(f"Report dates: {problem}", "error")
+    return render_template("reports.html", r=report_data(first, last), name=name, first=first, last=last, periods=RP.PERIODS,
+                           aging=aging_data(today()))
+
+
+def report_data(first, last):
+    span = (first.isoformat(), last.isoformat())
+    done = "i.status IN ('sent','partial','paid')"
+    got = {r["method"]: {"n": r["n"], "in": r["v"], "out": 0} for r in q(
+        "SELECT method, COUNT(*) n, SUM(amount_cents) v FROM payments WHERE paid_on BETWEEN ? AND ? GROUP BY method", span)}
+    for r in q("SELECT method, SUM(amount_cents) v FROM refunds WHERE refunded_on BETWEEN ? AND ? GROUP BY method", span):
+        got.setdefault(r["method"], {"n": 0, "in": 0, "out": 0})["out"] = r["v"]
+    inv = q(f"""SELECT COUNT(*) n, COALESCE(SUM(subtotal_cents),0) subtotal, COALESCE(SUM(discount_cents),0) discount,
+                COALESCE(SUM(ship_cents),0) ship, COALESCE(SUM(tax_cents),0) tax, COALESCE(SUM(total_cents),0) total
+                FROM invoices i WHERE {done} AND issue_date BETWEEN ? AND ?""", span, one=True)
+    notes = q("SELECT COUNT(*) n, COALESCE(SUM(amount_cents),0) v, COALESCE(SUM(tax_cents),0) tax FROM credit_notes "
+              "WHERE issued_on BETWEEN ? AND ?", span, one=True)
+    taxes = {}
+    for r in q(f"""SELECT COALESCE(NULLIF(tax_name,''),'Tax') name, tax_rate rate, SUM(tax_cents) v FROM invoices i
+                   WHERE {done} AND issue_date BETWEEN ? AND ? GROUP BY 1,2""", span):
+        taxes[(r["name"], r["rate"])] = [r["v"], 0]
+    for r in q("""SELECT COALESCE(NULLIF(i.tax_name,''),'Tax') name, i.tax_rate rate, SUM(c.tax_cents) v FROM credit_notes c
+                  JOIN invoices i ON i.id=c.invoice_id WHERE c.issued_on BETWEEN ? AND ? GROUP BY 1,2""", span):
+        taxes.setdefault((r["name"], r["rate"]), [0, 0])[1] = r["v"]
+    discounts = q("SELECT COALESCE(SUM(discount_cents),0) v FROM payments WHERE paid_on BETWEEN ? AND ?", span, one=True)["v"] \
+        - q("SELECT COALESCE(SUM(discount_back_cents),0) v FROM refunds WHERE refunded_on BETWEEN ? AND ?", span, one=True)["v"]
+    months = []
+    for m in RP.months_between(first, last)[-24:]:
+        a, b = max(m, first).isoformat(), min(RP.period("this_month", m)[1], last).isoformat()
+        months.append((m, q(f"SELECT COALESCE(SUM(total_cents),0) v FROM invoices i WHERE {done} AND issue_date BETWEEN ? AND ?", (a, b), one=True)["v"],
+                       q("SELECT COALESCE(SUM(amount_cents),0) v FROM payments WHERE paid_on BETWEEN ? AND ?", (a, b), one=True)["v"]
+                       - q("SELECT COALESCE(SUM(amount_cents),0) v FROM refunds WHERE refunded_on BETWEEN ? AND ?", (a, b), one=True)["v"]))
+    return {"got": sorted(got.items(), key=lambda kv: -kv[1]["in"]), "received": sum(g["in"] for g in got.values()),
+            "refunded": sum(g["out"] for g in got.values()), "inv": inv, "notes": notes, "discounts": discounts, "months": months,
+            "taxes": [(n, rate, v[0], v[1]) for (n, rate), v in sorted(taxes.items()) if v[0] or v[1]]}
+
+
+def aging_data(day):
+    groups, clients = [0] * len(RP.AGES), {}
+    for i in q("SELECT * FROM invoices WHERE status IN (?,?)", L.OPEN_STATUSES):
+        owed = L.balance(L.Invoice.from_row(i))
+        if not owed:
+            continue
+        k = RP.age_group(date.fromisoformat(i["due_date"]), day)
+        groups[k] += owed
+        c = clients.setdefault(i["client_name"], {"owed": 0, "late": 0, "n": 0, "oldest": i["due_date"]})
+        c["owed"] += owed
+        c["late"] += owed if k else 0
+        c["n"] += 1
+        c["oldest"] = min(c["oldest"], i["due_date"])
+    return {"groups": list(zip(RP.AGES, groups)), "total": sum(groups),
+            "clients": sorted(clients.items(), key=lambda kv: (-kv[1]["late"], -kv[1]["owed"]))}
+
+
+@app.route("/reports/payments.csv")
+@login_required(*SEE_ALL_ROLES)
+def reports_payments_csv():
+    _name, first, last, _problem = RP.chosen(request.args, today())
+    span = (first.isoformat(), last.isoformat())
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["Date", "Type", "Invoice", "Client", "Method", "Amount", "e-Transfer discount", "Reference", "Note"])
+    rows = [(r["paid_on"], "Payment", r["number"], r["client_name"], r["method"], plain_money(r["amount_cents"]),
+             plain_money(r["discount_cents"]), r["reference"], r["note"]) for r in q(
+        "SELECT p.*, i.number, i.client_name FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE p.paid_on BETWEEN ? AND ?", span)]
+    rows += [(r["refunded_on"], "Refund", r["number"], r["client_name"], r["method"], "-" + plain_money(r["amount_cents"]),
+              "-" + plain_money(r["discount_back_cents"]) if r["discount_back_cents"] else "0.00", r["reference"], r["reason"]) for r in q(
+        "SELECT f.*, i.number, i.client_name FROM refunds f JOIN invoices i ON i.id=f.invoice_id WHERE f.refunded_on BETWEEN ? AND ?", span)]
+    for r in sorted(rows, key=lambda r: (r[0], r[2])):
+        w.writerow([csv_safe(v) for v in r])
+    return Response(out.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": f"attachment; filename=payments-{first}-to-{last}.csv"})
+
+
+def csv_safe(v):
+    """Text a client typed can't become a spreadsheet formula. Amounts are left alone."""
+    v = "" if v is None else str(v)
+    risky = v.startswith(("=", "+", "@", "\t", "\r")) or (v.startswith("-") and not re.fullmatch(r"-\d+(\.\d+)?", v))
+    return "'" + v if risky else v
 
 
 @app.route("/invoices/<int:iid>/email-preview")
 @login_required()
 def invoice_email_preview(iid):
-    kind = request.args.get("kind") if request.args.get("kind") in EMAIL_KINDS else "invoice"
+    kind = request.args.get("kind") if request.args.get("kind") in BY_HAND else "invoice"
     inv = get_invoice(iid)
     subject, _, html = invoice_email_parts(inv, for_preview=True, kind=kind)
     return html.replace("<title></title>", f"<title>{escape_html(subject)}</title>", 1)
@@ -1415,7 +1937,7 @@ def smtp_ready():
     return bool(c["host"] and c["from"])
 
 
-def send_email(to, subject, body, reply_to=None, html=None, logo_path=None):
+def send_email(to, subject, body, reply_to=None, html=None, logo_path=None, files=()):
     """Send an email. With html, it's sent as text + HTML (logo embedded, not loaded from the web)."""
     msg = EmailMessage()
     cfg = smtp_config()
@@ -1435,6 +1957,8 @@ def send_email(to, subject, body, reply_to=None, html=None, logo_path=None):
             with open(logo_path, "rb") as f:
                 msg.get_payload()[1].add_related(f.read(), maintype="image",
                                                   subtype="jpeg" if ext in ("jpg", "jpeg") else ext, cid="<logo>")
+    for name, data in files:
+        msg.add_attachment(data, maintype="application", subtype="pdf", filename=name)
     host = cfg["host"]
     port = int(cfg["port"] or 587)
     security = (cfg["security"] or "starttls").lower()
@@ -1467,7 +1991,7 @@ def invoice_email(iid):
     if not smtp_ready():
         flash("Email sending isn't set up (SMTP settings). Use 'Open in email app' instead.", "error")
         return redirect(url_for("invoice_view", iid=iid))
-    kind = request.form.get("kind") if request.form.get("kind") in EMAIL_KINDS else "invoice"
+    kind = request.form.get("kind") if request.form.get("kind") in BY_HAND else "invoice"
     if kind != "invoice" and not L.client_should_pay(state(inv)):
         flash("There's nothing to remind the client about right now.", "error")
         return redirect(url_for("invoice_view", iid=iid))
@@ -1755,6 +2279,7 @@ def helcim_confirm(token):
                          tid, "; ".join(notes), now_iso()))
             con.execute("UPDATE helcim_sessions SET used=1 WHERE id=?", (sess["id"],))
             set_status(con, inv, out.status, event, paid_delta=out.applied_cents)
+            _want_receipt(con, inv)
             if no_fee:
                 add_event(inv["id"], f"No convenience fee was charged on Helcim #{tid} - check Helcim", con)
     except sqlite3.IntegrityError:
@@ -1767,6 +2292,7 @@ def helcim_confirm(token):
             save_settings({"helcim_fee_problem": "", "helcim_fee_ok_at": now_iso()})
     except Exception:  # noqa: BLE001
         log.exception("Card fee check failed")
+    _kick(run_receipts)
     return jsonify(ok=True)
 
 
@@ -1823,8 +2349,10 @@ def _record_bank_payment(inv, sess, tid, source, charged, verified):
                          tid, note, now_iso()))
             con.execute("UPDATE helcim_sessions SET used=1 WHERE id=?", (sess["id"],))
             set_status(con, inv, out.status, event, paid_delta=out.applied_cents)
+            _want_receipt(con, inv)
     except sqlite3.IntegrityError:
         pass
+    _kick(run_receipts)
     return jsonify(ok=True)
 
 
@@ -1846,9 +2374,11 @@ def settle_bank_payment(pend, by="Helcim"):
                         (inv["id"], "Helcim (bank)", out.applied_cents, today().isoformat(), f"Helcim #{tid}", tid,
                          "Bank payment. If Helcim shows it returned, remove this payment", now_iso()))
             set_status(con, inv, out.status, event, paid_delta=out.applied_cents)
+            _want_receipt(con, inv)
     except sqlite3.IntegrityError:              # already a Payment
         x("UPDATE pending_bank SET status='cleared', resolved_at=? WHERE id=?", (now_iso(), pend["id"]))
         return False
+    _kick(run_receipts)
     return True
 
 
@@ -2375,7 +2905,7 @@ def start_scheduler(interval=600):
                         log.info("Monthly billing created invoices %s", made)
                 except Exception:  # noqa: BLE001
                     log.exception("Monthly billing run failed")
-                for job in (check_bank_payments, run_reminders):        # in this order: no Reminder once it cleared
+                for job in (check_bank_payments, run_receipts, run_reminders):        # in this order: no Reminder once it cleared
                     try:
                         with app.test_request_context(base_url=BASE_URL or "http://localhost/"):
                             job()
@@ -2643,6 +3173,11 @@ def settings_page():
             vals["reminders_enabled"] = "1" if request.form.get("reminders_enabled") else "0"
             for k in ("reminder_subject", "reminder_body", "overdue_subject", "overdue_body"):
                 vals[k] = request.form.get(k, "").replace("\r\n", "\n").strip() or DEFAULTS[k]
+        if request.form.get("mail_form"):
+            for k in ("attach_pdf", "receipts_enabled"):
+                vals[k] = "1" if request.form.get(k) else "0"
+            for k in ("receipt_subject", "receipt_body"):
+                vals[k] = request.form.get(k, "").replace("\r\n", "\n").strip() or DEFAULTS[k]
         logo = request.files.get("logo")
         if logo and logo.filename:
             ext = logo.filename.rsplit(".", 1)[-1].lower() if "." in logo.filename else ""
@@ -2794,14 +3329,14 @@ def export_csv():
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(["Number", "Status", "Client", "Client email", "Issue date", "Due date", "Subtotal", "Discount",
-                "Tax name", "Tax", "Total", "Paid", "Balance", "Created by", "Shipping", "e-Transfer discount"])
+                "Tax name", "Tax", "Total", "Paid", "Balance", "Created by", "Shipping", "e-Transfer discount", "Refunded", "Credit notes"])
     for r in q("""SELECT i.*, u.name AS artist_name FROM invoices i LEFT JOIN users u ON u.id=i.created_by
                   ORDER BY i.id"""):
-        w.writerow([r["number"], r["status"], r["client_name"], r["client_email"], r["issue_date"], r["due_date"],
+        w.writerow([csv_safe(v) for v in (r["number"], r["status"], r["client_name"], r["client_email"], r["issue_date"], r["due_date"],
                     plain_money(r["subtotal_cents"]), plain_money(r["discount_cents"]), r["tax_name"],
                     plain_money(r["tax_cents"]), plain_money(r["total_cents"]), plain_money(r["paid_cents"]),
-                    plain_money(r["total_cents"] - r["paid_cents"] - r["credit_cents"]), r["artist_name"],
-                    plain_money(r["ship_cents"]), plain_money(r["credit_cents"])])
+                    plain_money(L.balance(L.Invoice.from_row(r))), r["artist_name"], plain_money(r["ship_cents"]),
+                    plain_money(r["credit_cents"]), plain_money(r["refunded_cents"]), plain_money(r["credited_cents"]))])
     return Response(out.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": f"attachment; filename=invoices-{today()}.csv"})
 
@@ -2852,7 +3387,7 @@ def _inject():
     return {"s": settings(), "section": _section(), "accent_strong": C.readable_accent(settings()["accent_color"])}
 
 
-SECTIONS = {"invoices": ("dashboard", "invoice_"), "billing": ("plan",), "clients": ("client",),
+SECTIONS = {"reports": ("reports_",), "invoices": ("dashboard", "invoice_"), "billing": ("plan",), "clients": ("client",),
             "items": ("catalog",), "account": ("settings_page", "users_page", "user_", "account")}
 
 
@@ -2865,7 +3400,7 @@ def _section():
 
 
 STATUS_LABELS = {"draft": "Draft", "sent": "Sent", "partial": "Partly paid", "paid": "Paid", "void": "Void",
-                 "overdue": "Overdue", "active": "Active", "paused": "Paused", "ended": "Ended"}
+                 "overdue": "Overdue", "active": "Active", "paused": "Paused", "ended": "Ended", "refunded": "Refunded"}
 
 
 @app.template_filter("status_label")
