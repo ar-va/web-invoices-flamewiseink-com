@@ -13,8 +13,9 @@ Self-hosted invoice generator for the Ugreen NAS. Runs as one small container (~
 - e-Transfer email dropdown (default + other emails from Settings)
 - Monthly billing: an invoice per billing period (e.g. 15th to 14th), created, marked sent and emailed automatically on the first day
 - Reminders: emailed before, on and after the due date until it's paid. Set the default in Settings, change or remove them on any invoice
-- Shipping: add method, cost, address and tracking number to any invoice
-- CSV export for bookkeeping (Shipping is the last column)
+- e-Transfer discount: an optional percentage off when the client pays by e-Transfer (default in Settings, changeable per invoice)
+- Shipping: one cost for the order or a cost for each product, with method, address and tracking number
+- CSV export for bookkeeping (Shipping and e-Transfer discount are the last columns)
 - Encrypted nightly backups to Cloudflare R2 (optional)
 
 ## How updates work
@@ -51,6 +52,14 @@ Secrets (passwords, Helcim token) live only in Portainer's environment variables
 3. Access: General **Read**, Settings **No Access**, Transaction Processing **Admin**. Create, copy the token.
 4. In the app: Settings → Payments → paste into **Helcim API token** → Save settings. It shows **connected**.
 5. Test with a $1.00 invoice to yourself, then refund it in Helcim.
+
+## Offer an e-Transfer discount
+
+Settings → Payments → **e-Transfer discount %** → Save. New invoices (including monthly billing) use it, and you can change it on each one under *Tax and e-Transfer*. Invoices already made keep theirs.
+
+- It's a percentage of the price before tax (after the invoice's own discount, shipping included). The tax stays as invoiced.
+- The client sees both amounts. When you record an e-Transfer of the lower amount, the invoice is settled; the CSV shows the discount separately from what was paid.
+- Quote the full price up front, don't add it at the end, and don't use it together with the convenience fee.
 
 ## Charge the card fee to clients
 

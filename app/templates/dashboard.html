@@ -2,52 +2,64 @@
 {% block content %}
 <div class="page-head">
   <h1>{{ greeting() }}, {{ current_user().name.split()[0] }}</h1>
-  {% if stats.overdue %}<p class="muted">{{ stats.overdue }} invoice{{ 's' if stats.overdue != 1 }} {{ 'are' if stats.overdue != 1 else 'is' }} past due. <a href="?f=overdue">Show {{ 'them' if stats.overdue != 1 else 'it' }}</a></p>
-  {% else %}<p class="muted">Nothing is overdue.</p>{% endif %}
+  <p class="muted">{% if stats.overdue %}{{ stats.overdue }} invoice{{ 's' if stats.overdue != 1 }} {{ 'are' if stats.overdue != 1 else 'is' }} past due.{% else %}Nothing is overdue.{% endif %}</p>
 </div>
 <div class="stats">
   <a class="stat" href="?f=open"><span>Still owed</span><strong>{{ stats.outstanding|money }}</strong></a>
-  <a class="stat {% if stats.overdue %}warn{% endif %}" href="?f=overdue"><span>Overdue</span><strong>{{ stats.overdue }}</strong></a>
-  <a class="stat" href="?f=draft"><span>Drafts</span><strong>{{ stats.drafts }}</strong></a>
+  <a class="stat {% if stats.overdue %}warn{% endif %}" href="?f=overdue"><span>Overdue</span><strong>{{ stats.overdue_cents|money }}</strong></a>
+  <a class="stat" href="?f=draft"><span>Drafts to send</span><strong>{{ stats.drafts }}</strong></a>
   <div class="stat"><span>Received this month</span><strong>{{ stats.paid_month|money }}</strong></div>
 </div>
 
-<div class="toolbar">
-  <div class="tabs">
-    {% for key, label in [('open','Open'),('overdue','Overdue'),('draft','Drafts'),('sent','Sent'),('partial','Partly paid'),('paid','Paid'),('void','Void'),('all','All')] %}
-      <a href="?f={{ key }}{% if search %}&q={{ search|urlencode }}{% endif %}" class="{% if f == key %}active{% endif %}">{{ label }}</a>
+{% if todo %}
+<section class="card" aria-labelledby="todo-h">
+  <h2 id="todo-h">Needs your attention</h2>
+  <ul class="todo">
+    {% for i, why, action in todo %}
+    <li>
+      <span class="badge {{ display_status(i) }}">{{ display_status(i)|status_label }}</span>
+      <div class="what"><strong>{{ i.client_name }}</strong><span class="small muted">{{ i.number }} · {{ balance_of(i)|money }} · {{ why }}</span></div>
+      <a class="btn small {{ 'outline' if display_status(i) == 'overdue' else 'ghost' }}" href="{{ url_for('invoice_view', iid=i.id) }}">{{ action }}<span class="sr-only"> for {{ i.client_name }}, {{ i.number }}</span></a>
+    </li>
     {% endfor %}
-  </div>
-  <form class="search" method="get">
+  </ul>
+</section>
+{% endif %}
+
+<div class="toolbar">
+  <nav class="tabs" aria-label="Filter invoices">
+    {% for key, label, n in [('open','Open',none),('overdue','Overdue',stats.overdue),('draft','Drafts',stats.drafts),('sent','Sent',none),('partial','Partly paid',none),('paid','Paid',none),('void','Void',none),('all','All',none)] %}
+      <a href="?f={{ key }}{% if search %}&q={{ search|urlencode }}{% endif %}" {% if f == key %}class="active" aria-current="page"{% endif %}>{{ label }}{% if n %} <span class="n">{{ n }}</span>{% endif %}</a>
+    {% endfor %}
+  </nav>
+  <form class="search" method="get" role="search">
     <input type="hidden" name="f" value="all">
-    <input type="search" name="q" value="{{ search }}" placeholder="Search number, client, email">
+    <input type="search" name="q" value="{{ search }}" placeholder="Search number, client, email" aria-label="Search invoices by number, client or email">
   </form>
   {% if sees_all() %}<a class="muted small" href="{{ url_for('export_csv') }}">Export CSV</a>{% endif %}
 </div>
 
 {% if invoices %}
-<table class="list dash-list">
-  <thead><tr><th>Number</th><th>Client</th><th>Issued</th><th>Due</th><th class="r">Total</th><th class="r">Balance</th><th>Status</th>{% if sees_all() %}<th>By</th>{% endif %}</tr></thead>
+<table class="list cards">
+  <thead><tr><th scope="col">Invoice</th><th scope="col">Client</th><th scope="col">Due</th><th scope="col" class="r">Total</th><th scope="col" class="r">Balance</th><th scope="col">Status</th>{% if sees_all() %}<th scope="col">By</th>{% endif %}</tr></thead>
   <tbody>
   {% for i in invoices %}
     {% set st = display_status(i) %}
     <tr onclick="location.href='{{ url_for('invoice_view', iid=i.id) }}'">
       <td><a href="{{ url_for('invoice_view', iid=i.id) }}">{{ i.number }}</a>{% if not sees_all() and i.created_by != current_user().id %} <span class="badge sent">shared</span>{% endif %}</td>
-      <td>{{ i.client_name }}</td>
-      <td>{{ i.issue_date|datefmt }}</td>
-      <td>{{ i.due_date|datefmt }}</td>
-      <td class="r">{{ i.total_cents|money }}</td>
-      <td class="r">{{ balance_of(i)|money if i.status != 'void' else '—' }}</td>
-      <td><span class="badge {{ st }}">{{ st|status_label }}</span></td>
-      {% if sees_all() %}<td class="muted">{{ i.artist_name or '' }}</td>{% endif %}
+      <td data-label="Client">{{ i.client_name }}</td>
+      <td data-label="Due"><span>{{ i.due_date|datefmt }}{% if due_words(i) %}<span class="sub {{ 'danger' if st == 'overdue' }}">{{ due_words(i) }}</span>{% endif %}</span></td>
+      <td data-label="Total" class="r hide-s">{{ i.total_cents|money }}</td>
+      <td data-label="Balance" class="r">{{ balance_of(i)|money if i.status != 'void' else '—' }}</td>
+      <td data-label="Status"><span class="badge {{ st }}">{{ st|status_label }}</span></td>
+      {% if sees_all() %}<td data-label="By" class="muted hide-s">{{ i.artist_name or '' }}</td>{% endif %}
     </tr>
   {% endfor %}
   </tbody>
 </table>
+{% elif search %}
+<div class="empty card"><h2>No invoices match "{{ search }}"</h2><p class="muted">Try part of the client's name, the invoice number or an email.</p><a class="btn ghost" href="{{ url_for('dashboard') }}">Clear search</a></div>
 {% else %}
-<div class="empty card">
-  <p>No invoices here.</p>
-  <a class="btn" href="{{ url_for('invoice_new') }}">+ New invoice</a>
-</div>
+<div class="empty card"><h2>No invoices here</h2><p class="muted">Pick a client, add what you did, and send them a link to pay.</p><a class="btn" href="{{ url_for('invoice_new') }}">+ New invoice</a></div>
 {% endif %}
 {% endblock %}

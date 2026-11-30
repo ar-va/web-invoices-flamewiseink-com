@@ -374,7 +374,7 @@ assert A.DEFAULTS["business_email"] == "team@flamewise.ca"
 with A.app.app_context():
     A.save_settings({"business_email": "team@flamewise.ca"})
 _pp = anon.get(f"/i/{Htok}").get_data(as_text=True)
-assert 'Questions? <a href="mailto:team@flamewise.ca">' in _pp
+assert 'Questions? <a href="mailto:team@flamewise.ca?subject=Invoice' in _pp
 print("CONTACT EMAIL TESTS PASSED")
 
 # ===================== Clients, saved items, e-Transfer dropdown, monthly billing =====================
@@ -1332,16 +1332,138 @@ assert 'id="ship"' in get("/invoices/new") and 'id="ship"' not in get("/billing/
 with A.app.app_context():
     assert all(r["ship"] == 0 and r["ship_cents"] == 0 for r in A.q("SELECT * FROM invoices WHERE recurring_id IS NOT NULL"))
 import csv as _csv, io as _io
-rows_ = list(_csv.reader(_io.StringIO(get("/export.csv")))); assert rows_[0][-1] == "Shipping" and rows_[0][10:14] == ["Total", "Paid", "Balance", "Created by"]
-assert {r_[0]: r_[-1] for r_ in rows_}[row(S8)["number"]] == "15.00" and {r_[0]: r_[-1] for r_ in rows_}[row(plain_)["number"]] == "0.00"
+rows_ = list(_csv.reader(_io.StringIO(get("/export.csv")))); assert rows_[0][-2:] == ["Shipping", "e-Transfer discount"] and rows_[0][10:14] == ["Total", "Paid", "Balance", "Created by"]
+assert {r_[0]: r_[-2] for r_ in rows_}[row(S8)["number"]] == "15.00" and {r_[0]: r_[-2] for r_ in rows_}[row(plain_)["number"]] == "0.00"
 # every stored total adds up
 with A.app.app_context():
     for r_ in A.q("SELECT * FROM invoices"):
         assert r_["total_cents"] == r_["subtotal_cents"] - r_["discount_cents"] + r_["ship_cents"] + r_["tax_cents"], r_["number"]
 # a database from before shipping
 with A.app.app_context():
-    for k_ in A.SHIP_FIELDS:
+    for k_ in A.SHIP_FIELDS + ("etransfer_discount", "credit_cents"):
         A.x(f"ALTER TABLE invoices DROP COLUMN {k_}")
+    for tbl in ("items", "catalog"):
+        A.x(f"ALTER TABLE {tbl} DROP COLUMN ship_cents")
+    A.x("ALTER TABLE payments DROP COLUMN discount_cents")
 A.bootstrap(); A.bootstrap()
 assert row(plain_)["ship"] == 0 and row(plain_)["ship_taxable"] == 1; get(f"/invoices/{plain_}"); get(f"/invoices/{plain_}/edit")
 print("SHIPPING TESTS PASSED")
+
+# --- a shipping cost for each product ---
+def lines_of(i):
+    with A.app.app_context():
+        return [(r_["description"], r_["qty"], r_["ship_cents"]) for r_ in A.q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (i,))]
+two = (("Kit", "2", "20", "1"), ("Print", "1", "45", "1"))
+per = dict(on, ship_mode="items", ship_cost="99", item_ship=["5", "12.50"])
+Z1 = ship_invoice(items=two, **per); assert money_of(Z1) == (8500, 0, 2250, 1398, 12148)        # 2 x 5 + 12.50; the order cost is ignored
+assert lines_of(Z1) == [("Kit", "2", 500), ("Print", "1", 1250)] and row(Z1)["ship_mode"] == "items"
+post(f"/invoices/{Z1}/status", {"action": "sent"}); zp = anon.get(f"/i/{row(Z1)['token']}").get_data(as_text=True)
+assert "Shipping $5.00 each" in zp and "Shipping $12.50<" in zp and "$22.50" in zp
+eh = get(f"/invoices/{Z1}/edit"); assert 'name="item_ship" value="5.00"' in eh and re.search(r'value="items" checked', eh)
+assert money_of(ship_invoice(items=(("Cloth", "1.5", "10", "1"),), **dict(per, item_ship=["3.33"]))) == (1500, 0, 500, 260, 2260)   # 1.5 x 3.33
+Z2 = ship_invoice(items=two, **dict(per, ship_mode="total")); assert money_of(Z2)[2] == 9900 and lines_of(Z2)[0][2] == 0
+Z3 = ship_invoice(items=two, **dict(per, ship="")); assert money_of(Z3)[2] == 0 and lines_of(Z3)[0][2] == 0
+for bad in (["-1", "2"], ["x", "2"]):
+    assert "Line 1" in ship_invoice(code=400, items=two, **dict(per, item_ship=bad))
+assert "Line 1" in ship_invoice(code=400, items=(("Kit", "lots", "20", "1"),), **dict(per, item_ship=["5"]))        # bad quantity: no crash
+dup = int(post(f"/invoices/{Z1}/duplicate", {}).headers["Location"].split("/")[-2]); assert money_of(dup) == money_of(Z1) and lines_of(dup) == lines_of(Z1)
+sedit(Z1, ship_form=""); assert money_of(Z1)[2] == 2250 and row(Z1)["ship_mode"] == "total"            # its lines' costs weren't sent: the sum is kept
+post("/items", {"name": "Boxed print", "description": "Boxed print", "qty": "1", "price": "45", "ship": "12.5", "taxable": "on"})
+assert 'data-ship="12.50"' in get("/invoices/new") and "item_ship" not in get("/billing/new")
+with A.app.app_context(): cid_ = A.q("SELECT id, ship_cents FROM catalog WHERE name='Boxed print'", one=True); assert cid_["ship_cents"] == 1250
+post(f"/items/{cid_['id']}", {"name": "Boxed print", "description": "Boxed print", "qty": "1", "price": "45", "ship": "", "taxable": "on"})
+with A.app.app_context(): assert A.q("SELECT ship_cents s FROM catalog WHERE id=?", (cid_["id"],), one=True)["s"] == 0
+
+# --- e-Transfer discount: offered, applied, removed, never counted as money received ---
+def owed_stat():
+    h_ = get("/"); return re.search(r"Still owed</span><strong>([^<]+)", h_)[1], re.search(r"Received this month</span><strong>([^<]+)", h_)[1]
+def disc_invoice(pct="2.4", price="100", **form):
+    i = ship_invoice(items=(("Session", "1", price, "1"),), ship_form="", **dict({"etransfer_discount": pct}, **form)); post(f"/invoices/{i}/status", {"action": "sent"}); return i
+def payit(i, amount, method="e-Transfer"):
+    post(f"/invoices/{i}/payments", {"amount": amount, "method": method, "paid_on": A.today().isoformat()}); return row(i)
+def offer_of(i):
+    with A.app.app_context(): o_ = A.etransfer_offer(A.q("SELECT * FROM invoices WHERE id=?", (i,), one=True)); return o_["discount"], o_["due"]
+os.environ["HELCIM_API_TOKEN"] = "t"
+E1 = disc_invoice(); assert money_of(E1) == (10000, 0, 0, 1300, 11300) and offer_of(E1) == (240, 11060)    # off the price before tax; the tax stays
+ep = anon.get(f"/i/{row(E1)['token']}").get_data(as_text=True)
+assert "Save $2.40" in ep and 'value="110.60" id="et-amount"' in ep and "Pay $113.00 by card" in ep and "Amount due" in ep
+assert "Send an Interac e-Transfer for $110.60" in ep and "By e-Transfer (save $2.40)" in ep
+pv = get(f"/invoices/{E1}/email-preview"); assert "save $2.40" in pv and "Send $110.60 to" in pv
+assert "for $113.00, due" in pv                                                                            # the message itself quotes the full amount
+vw = get(f"/invoices/{E1}"); assert 'data-full="113.00" data-etransfer="110.60"' in vw and "Includes the $2.40 e-Transfer discount" in vw
+before = owed_stat(); r_ = payit(E1, "110.60"); after = owed_stat()
+cents = lambda s_: round(float(s_.replace("$", "").replace(",", "")) * 100)
+assert r_["status"] == "paid" and r_["paid_cents"] == 11060 and r_["credit_cents"] == 240 and r_["total_cents"] == 11300
+assert cents(before[0]) - cents(after[0]) == 11300 and cents(after[1]) - cents(before[1]) == 11060         # owed drops by all of it, received by the money
+assert any("$110.60 e-Transfer payment recorded" in e and "$2.40 e-Transfer discount" in e for e in events(E1))
+ep = anon.get(f"/i/{row(E1)['token']}").get_data(as_text=True); assert "Paid in full" in ep and "e-Transfer discount</span><span>-$2.40" in ep and "save $2.40" not in ep
+csvrow = {r_[0]: r_ for r_ in _csv.reader(_io.StringIO(get("/export.csv")))}[row(E1)["number"]]; assert csvrow[10:13] == ["113.00", "110.60", "0.00"] and csvrow[-1] == "2.40"
+with A.app.app_context(): pid_ = A.q("SELECT id FROM payments WHERE invoice_id=?", (E1,), one=True)["id"]
+post(f"/invoices/{E1}/payments/{pid_}/delete", {}); assert (row(E1)["status"], row(E1)["paid_cents"], row(E1)["credit_cents"]) == ("sent", 0, 0) and offer_of(E1) == (240, 11060)
+# not for other methods, not when short, proportional after another payment, none when paid in full
+assert payit(disc_invoice(), "110.60", "Cash")["status"] == "partial"
+i = disc_invoice(); r_ = payit(i, "110.59"); assert r_["status"] == "partial" and r_["credit_cents"] == 0
+i = disc_invoice(); payit(i, "56.50", "Cash"); assert offer_of(i) == (120, 5530); r_ = payit(i, "55.30"); assert r_["status"] == "paid" and r_["credit_cents"] == 120
+i = disc_invoice(); r_ = payit(i, "113.00"); assert r_["status"] == "paid" and r_["credit_cents"] == 0
+i = disc_invoice(); payit(i, "113.01"); assert row(i)["paid_cents"] == 0
+# with the invoice's own discount and shipping; no discount shown when there is none, or e-Transfer is off
+i = ship_invoice(items=(("Session", "1", "100", "1"),), **dict(on, discount="10", etransfer_discount="2.4")); assert money_of(i)[4] == 11865 and offer_of(i) == (252, 11613)   # 2.4% of 105.00
+i = disc_invoice("0"); ph = anon.get(f"/i/{row(i)['token']}").get_data(as_text=True); assert "Save $" not in ph and 'value="113.00" id="et-amount"' in ph and "Preferred" in ph
+with A.app.app_context(): A.save_settings({"etransfer_enabled": "0"})
+assert offer_of(disc_invoice()) == (0, 11300)
+with A.app.app_context(): A.save_settings({"etransfer_enabled": "1"})
+# a card payment pays the full amount; a reminder quotes the balance and offers the discount
+i = disc_invoice()
+with mock.patch.object(A.requests, "post", init_ok2) as _m: r_ = anon.post(f"/i/{row(i)['token']}/helcim/start", json={})
+with A.app.app_context(): assert A.q("SELECT amount_cents a FROM helcim_sessions WHERE invoice_id=?", (i,), one=True)["a"] == 11300
+assert "$113.00 is due" in get(f"/invoices/{i}/email-preview?kind=reminder") and "Send $110.60 to" in get(f"/invoices/{i}/email-preview?kind=reminder")
+# edits never go below what was received or discounted
+i = disc_invoice(); payit(i, "110.60"); assert "received or discounted" in sedit(i, code=400, item_desc=["S"], item_qty=["1"], item_price=["90"], item_taxable=["1"], ship_form="", etransfer_discount="2.4")
+# raised after a discounted payment: only the new part is owed
+i = disc_invoice(); payit(i, "110.60"); b_ = owed_stat()[0]; sedit(i, item_desc=["S"], item_qty=["1"], item_price=["150"], item_taxable=["1"], ship_form="")
+assert row(i)["status"] == "partial" and cents(owed_stat()[0]) - cents(b_) == 16950 - 11300
+# the default is only for new invoices; an invoice keeps the discount it was made with
+post("/settings", dict(base, etransfer_discount="3")); assert 'id="etransfer_discount" value="3"' in get("/invoices/new")
+assert offer_of(disc_invoice(pct="2.4")) == (240, 11060); i = ship_invoice(items=(("S", "1", "100", "1"),), ship_form=""); assert row(i)["etransfer_discount"] == "3"
+post("/settings", dict(base, etransfer_discount="1")); assert row(i)["etransfer_discount"] == "3"
+assert row(int(post(f"/invoices/{i}/duplicate", {}).headers["Location"].split("/")[-2]))["etransfer_discount"] == "3"
+sedit(i, ship_form=""); assert row(i)["etransfer_discount"] == "3"                                          # an edit without the field keeps it
+for bad in ("-1", "21", "lots"):
+    post("/settings", dict(base, etransfer_discount=bad), code=400); ship_invoice(code=400, ship_form="", etransfer_discount=bad)
+post("/settings", dict(base, etransfer_discount="2.4", helcim_fee="on")); assert "Use one or the other" in get("/settings")
+post("/settings", base)
+with A.app.app_context(): assert A.settings()["etransfer_discount"] == "0"
+os.environ.pop("HELCIM_API_TOKEN")
+print("E-TRANSFER DISCOUNT + PRODUCT SHIPPING TESTS PASSED")
+
+# --- interface: errors, attention list, next step, reminders by hand, labels ---
+with A.app.app_context():
+    A.save_settings({"smtp_host": "smtp.example.com", "smtp_port": "465", "smtp_security": "ssl", "smtp_from": "team@flamewise.ca"})
+h_ = ship_invoice(code=400, client_name="", ship_form="", due_date="x")
+assert "<title>Error: " in h_ and 'role="alert"' in h_ and 'href="#client_name"' in h_ and 'href="#due_date"' in h_ and h_.count('class="more" open') >= 1
+for msg_, field in (("Client name is required.", "client_name"), ("Line 2: needs a description", "items"), ("e-Transfer discount must be", "etransfer_discount"), ("Something else", "")):
+    assert A.error_field(msg_) == field
+assert "<title>Error" not in get("/invoices/new") and 'href="#main"' in get("/") and 'id="main"' in get("/")
+late_ = disc_invoice("0")
+with A.app.app_context():
+    A.x("UPDATE invoices SET due_date=? WHERE id=?", ((A.today() - _dt.timedelta(days=400)).isoformat(), late_))
+    words = lambda d, st="sent": A.due_words({"status": st, "due_date": (A.today() + _dt.timedelta(days=d)).isoformat()})
+    assert [words(d) for d in (-2, -1, 0, 1, 5)] == ["2 days late", "1 day late", "due today", "due tomorrow", "due in 5 days"] and words(-2, "paid") == ""
+h_ = get("/"); assert "Needs your attention" in h_ and "400 days late" in h_ and "Needs your attention" not in get("/?f=paid") and "Needs your attention" not in get("/?q=zzz")
+assert "No invoices match" in get("/?f=all&q=zzz")
+vw = get(f"/invoices/{late_}"); assert "Next: follow up" in vw and "Email a reminder" in vw and 'name="kind" value="overdue"' in vw
+CaptureSMTP.msgs.clear()
+with mock.patch.object(A.smtplib, "SMTP_SSL", CaptureSMTP):
+    post(f"/invoices/{late_}/email", {"to": "shea@x.ca", "kind": "overdue"})
+    assert "was due" in CaptureSMTP.msgs[-1]["Subject"] and any("Reminder emailed to shea@x.ca" in e for e in events(late_))
+    post(f"/invoices/{late_}/email", {"to": "shea@x.ca"}); assert CaptureSMTP.msgs[-1]["Subject"].startswith("Invoice ") and "from" in CaptureSMTP.msgs[-1]["Subject"]
+    post(f"/invoices/{late_}/email", {"to": "shea@x.ca", "kind": "secret"}); n_ = len(CaptureSMTP.msgs); assert n_ == 3 and CaptureSMTP.msgs[-1]["Subject"].startswith("Invoice ")
+    payit(late_, "113.00", "Cash"); post(f"/invoices/{late_}/email", {"to": "shea@x.ca", "kind": "overdue"}); assert len(CaptureSMTP.msgs) == n_   # paid: no reminder
+dr = ship_invoice(ship_form=""); vw = get(f"/invoices/{dr}"); assert "Next: send it to Shea" in vw and "Email the invoice" in vw and "Mark as sent" in vw
+post(f"/invoices/{dr}/status", {"action": "sent"}); assert "Waiting for payment" in get(f"/invoices/{dr}") and "hasn&#39;t opened" in get(f"/invoices/{dr}") or "hasn't opened" in get(f"/invoices/{dr}")
+assert "Paid in full" in get(f"/invoices/{late_}") and "Next:" not in get(f"/invoices/{late_}")
+# someone who can't see every invoice only gets their own in the attention list
+assert "Shea" not in ad_c.get("/").get_data(as_text=True)
+with A.app.app_context():
+    A.save_settings({"smtp_host": ""})
+print("INTERFACE TESTS PASSED")

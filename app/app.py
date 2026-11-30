@@ -109,6 +109,7 @@ DEFAULTS = {
     "default_terms": "",
     "quick_items": "",
     "etransfer_enabled": "1",
+    "etransfer_discount": "0",
     "etransfer_email": "pay@flamewiseink.ca",
     "smtp_host": "",
     "smtp_port": "465",
@@ -257,9 +258,15 @@ def bootstrap():
     for col in ("etransfer_email TEXT", "client_id INTEGER", "recurring_id INTEGER", "period_start TEXT",
                 "reminders TEXT", "ship INTEGER NOT NULL DEFAULT 0", "ship_method TEXT",
                 "ship_cents INTEGER NOT NULL DEFAULT 0", "ship_taxable INTEGER NOT NULL DEFAULT 1", "ship_to TEXT",
-                "ship_tracking TEXT"):
+                "ship_tracking TEXT", "ship_mode TEXT", "etransfer_discount TEXT",
+                "credit_cents INTEGER NOT NULL DEFAULT 0"):
         if col.split()[0] not in cols:
             con.execute(f"ALTER TABLE invoices ADD COLUMN {col}")
+    for table, name, col in (("items", "ship_cents", "INTEGER NOT NULL DEFAULT 0"),
+                             ("catalog", "ship_cents", "INTEGER NOT NULL DEFAULT 0"),
+                             ("payments", "discount_cents", "INTEGER NOT NULL DEFAULT 0")):
+        if name not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {col}")
     if "fee" not in {r[1] for r in con.execute("PRAGMA table_info(helcim_sessions)")}:
         con.execute("ALTER TABLE helcim_sessions ADD COLUMN fee INTEGER")      # NULL: opened before this was recorded
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_inv_period ON invoices(recurring_id, period_start) "
@@ -377,7 +384,7 @@ def to_cents(value):
     try:
         return int((Decimal(s) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     except InvalidOperation:
-        raise ValueError(f"'{value}' is not a valid amount")
+        raise ValueError(f"enter the amount as a number, not '{value}'")
 
 
 def to_decimal(value, what="number"):
@@ -387,9 +394,9 @@ def to_decimal(value, what="number"):
     try:
         d = Decimal(s)
     except InvalidOperation:
-        raise ValueError(f"'{value}' is not a valid {what}")
+        raise ValueError(f"enter the {what} as a number, not '{value}'")
     if not d.is_finite():
-        raise ValueError(f"'{value}' is not a valid {what}")
+        raise ValueError(f"enter the {what} as a number, not '{value}'")
     return d
 
 
@@ -453,8 +460,8 @@ def compute_totals(items, tax_rate, discount_cents, ship_cents=0, ship_taxable=T
     return {"subtotal": subtotal, "discount": disc, "tax": tax, "total": subtotal - disc + ship_cents + tax}
 
 
-SHIP_FIELDS = ("ship", "ship_method", "ship_cents", "ship_taxable", "ship_to", "ship_tracking")
-NO_SHIPPING = {"ship": 0, "ship_method": "", "ship_cents": 0, "ship_taxable": 1, "ship_to": "", "ship_tracking": ""}
+SHIP_FIELDS = ("ship", "ship_mode", "ship_method", "ship_cents", "ship_taxable", "ship_to", "ship_tracking")
+NO_SHIPPING = {"ship": 0, "ship_mode": "total", "ship_method": "", "ship_cents": 0, "ship_taxable": 1, "ship_to": "", "ship_tracking": ""}
 
 
 def shipping_of(data):
@@ -545,14 +552,33 @@ def etransfer_email_options():
 app.jinja_env.globals.update(etransfer_email_for=etransfer_email_for, etransfer_email_options=etransfer_email_options)
 
 
-def fill_template(template, inv):
+def etransfer_offer(inv):
+    """What paying the rest by e-Transfer costs: {"discount", "due", "percent"} in cents. No discount: due is the Balance.
+
+    Like CRA's early-payment discounts, it's a percentage of the price before tax; the tax stays as invoiced.
+    """
+    i = L.Invoice.from_row(inv)
+    pct = Decimal(str(inv["etransfer_discount"] or "0"))
+    price = inv["subtotal_cents"] - inv["discount_cents"] + inv["ship_cents"]
+    full = int((price * pct / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    off = L.etransfer_discount(i, full) if settings()["etransfer_enabled"] == "1" else 0
+    return {"discount": off, "due": L.balance(i) - off, "percent": pct}
+
+
+app.jinja_env.globals["etransfer_offer"] = etransfer_offer
+
+
+def fill_template(template, inv, etransfer=False):
+    """etransfer: the text is e-Transfer instructions, so {amount} is the e-Transfer amount."""
     s = settings()
-    due = inv["total_cents"] - inv["paid_cents"]
+    due = L.balance(L.Invoice.from_row(inv))
+    to_send = etransfer_offer(inv)["due"]
     tokens = {
         "number": inv["number"],
         "business": s["business_name"],
         "client": inv["client_name"],
-        "amount": money(due if due > 0 else inv["total_cents"]),
+        "amount": money((to_send if etransfer else due) if due > 0 else inv["total_cents"]),
+        "etransfer_amount": money(to_send),
         "total": money(inv["total_cents"]),
         "balance": money(due),
         "due_date": datefmt(inv["due_date"]),
@@ -727,13 +753,60 @@ def dashboard():
                     WHERE {' AND '.join(where)} ORDER BY i.id DESC LIMIT 500""", args)
     bw = " AND ".join(base_where)
     stats = {
-        "outstanding": q(f"SELECT COALESCE(SUM(MAX(total_cents-paid_cents,0)),0) v FROM invoices i WHERE {bw} AND status IN ({open_in})", base_args, one=True)["v"],
+        "outstanding": q(f"SELECT COALESCE(SUM(MAX(total_cents-paid_cents-credit_cents,0)),0) v FROM invoices i WHERE {bw} AND status IN ({open_in})", base_args, one=True)["v"],
         "overdue": q(f"SELECT COUNT(*) v FROM invoices i WHERE {bw} AND status IN ({open_in}) AND due_date < ?", base_args + [day.isoformat()], one=True)["v"],
         "drafts": q(f"SELECT COUNT(*) v FROM invoices i WHERE {bw} AND status='draft'", base_args, one=True)["v"],
         "paid_month": q(f"""SELECT COALESCE(SUM(p.amount_cents),0) v FROM payments p JOIN invoices i ON i.id=p.invoice_id
                            WHERE {bw} AND p.paid_on >= ?""", base_args + [day.replace(day=1).isoformat()], one=True)["v"],
     }
-    return render_template("dashboard.html", invoices=invoices, stats=stats, f=f, search=search)
+    owed_late = q(f"""SELECT COALESCE(SUM(MAX(total_cents-paid_cents-credit_cents,0)),0) v FROM invoices i
+                     WHERE {bw} AND status IN ({open_in}) AND due_date < ?""", base_args + [day.isoformat()], one=True)["v"]
+    stats["overdue_cents"] = owed_late
+    return render_template("dashboard.html", invoices=invoices, stats=stats, f=f, search=search,
+                           todo=to_do(bw, base_args, day) if f == "open" and not search else [])
+
+
+def to_do(where, args, day):
+    """What needs someone's attention, most urgent first: late invoices, bank payments on their way, drafts."""
+    open_in = ",".join(f"'{st}'" for st in L.OPEN_STATUSES)
+    out = []
+    for i in q(f"SELECT i.* FROM invoices i WHERE {where} AND status IN ({open_in}) AND due_date < ? ORDER BY due_date LIMIT 6",
+               args + [day.isoformat()]):
+        if bank_pending(i["id"]):
+            out.append((i, "Bank payment on its way", "Open"))
+        else:
+            out.append((i, due_words(i), "Follow up"))
+    for i in q(f"SELECT i.* FROM invoices i WHERE {where} AND status='draft' ORDER BY id DESC LIMIT 4", args):
+        out.append((i, "Not sent yet", "Finish and send"))
+    return out[:6]
+
+
+def due_words(inv):
+    """When it's due, in words: '9 days late', 'due tomorrow'. '' once nothing is owed."""
+    if inv["status"] not in L.OPEN_STATUSES:
+        return ""
+    days = (date.fromisoformat(inv["due_date"]) - today()).days
+    if days < 0:
+        return f"{-days} day{'s' if days != -1 else ''} late"
+    return "due today" if days == 0 else ("due tomorrow" if days == 1 else f"due in {days} days")
+
+
+app.jinja_env.globals["due_words"] = due_words
+
+# Which field a form error is about, so the error summary can link to it
+ERROR_FIELDS = (("Client name", "client_name"), ("Client email", "client_email"), ("Issue date", "issue_date"),
+                ("Due date", "due_date"), ("Line ", "items"), ("Add at least one line", "items"), ("Discount", "discount"),
+                ("Shipping cost", "ship_cost"), ("Reminder", "reminders"), ("Use at most", "reminders"),
+                ("e-Transfer discount", "etransfer_discount"), ("Tax rate", "tax_rate"), ("tax rate", "tax_rate"),
+                ("Invoice number", "number"), ("Next invoice number", "next_number"), ("Accent", "accent_color"),
+                ("Email port", "smtp_port"), ("Default due days", "default_due_days"), ("Wrong email", "email"))
+
+
+def error_field(message):
+    return next((field for start, field in ERROR_FIELDS if message.startswith(start)), "")
+
+
+app.jinja_env.globals["error_field"] = error_field
 
 
 # --------------------------------------------------------------------------
@@ -764,14 +837,14 @@ def parse_invoice_form(form):
     if data["etransfer_email"] and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", data["etransfer_email"]):
         errors.append("e-Transfer email doesn't look right.")
     if not data["client_name"]:
-        errors.append("Client name is required.")
+        errors.append("Client name: enter who the invoice is for.")
     if data["client_email"] and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", data["client_email"]):
         errors.append("Client email doesn't look right.")
     for k in ("issue_date", "due_date"):
         try:
             datetime.strptime(data[k], "%Y-%m-%d")
         except ValueError:
-            errors.append(f"{'Issue' if k == 'issue_date' else 'Due'} date is missing or invalid.")
+            errors.append(f"{'Issue' if k == 'issue_date' else 'Due'} date: choose a date.")
     try:
         rate = to_decimal(data["tax_rate"], "tax rate")
         if rate < 0 or rate > 100:
@@ -789,22 +862,46 @@ def parse_invoice_form(form):
     errors += item_errors
     data["save_client"] = form.get("save_client") == "1"
     data["reminders_given"], data["reminders"], rem_errors = parse_reminders(form)
-    data["ship_given"], shipping, ship_errors = parse_shipping(form)
+    data["ship_given"], shipping, ship_errors = parse_shipping(form, items)
     data.update(shipping)
+    data["discount_given"] = "etransfer_discount" in form
+    data["etransfer_discount"] = form.get("etransfer_discount", "").strip() or "0"
+    try:
+        data["etransfer_discount"] = check_etransfer_discount(data["etransfer_discount"])
+    except ValueError as e:
+        errors.append(str(e))
     return data, items, errors + rem_errors + ship_errors
 
 
-def parse_shipping(form):
+def check_etransfer_discount(text):
+    pct = to_decimal(text or "0", "e-Transfer discount")
+    if pct < 0 or pct > MOST_DISCOUNT:
+        raise ValueError(f"e-Transfer discount must be between 0 and {MOST_DISCOUNT}%.")
+    return fmt_qty(pct)
+
+
+MOST_DISCOUNT = 20
+
+
+def parse_shipping(form, items):
     """The Shipping section of the invoice form -> (was it there, fields, errors)."""
     if not form.get("ship_form"):
         return False, {}, []
     if form.get("ship") != "1":
+        for it in items:
+            it["ship_cents"] = 0
         return True, dict(NO_SHIPPING, ship_cost=""), []
     errors, raw = [], form.get("ship_cost", "").strip()
-    out = {"ship": 1, "ship_method": form.get("ship_method", "").strip()[:80], "ship_cost": raw, "ship_cents": 0,
+    per_item = form.get("ship_mode") == "items"
+    out = {"ship": 1, "ship_mode": "items" if per_item else "total", "ship_method": form.get("ship_method", "").strip()[:80], "ship_cost": raw, "ship_cents": 0,
            "ship_taxable": 1 if form.get("ship_taxable") else 0,
            "ship_to": form.get("ship_to", "").replace("\r\n", "\n").strip()[:500],
            "ship_tracking": form.get("ship_tracking", "").strip()[:100]}
+    if per_item:
+        out["ship_cents"] = sum(line_shipping(it) for it in items)
+        return True, out, errors
+    for it in items:
+        it["ship_cents"] = 0
     try:
         out["ship_cents"] = to_cents(raw)
         if out["ship_cents"] < 0:
@@ -813,6 +910,13 @@ def parse_shipping(form):
         errors.append(f"Shipping cost: {e}")
         out["ship_cents"] = 0
     return True, out, errors
+
+
+def line_shipping(it):
+    """Shipping of one line when each product has its own cost: quantity x cost."""
+    if not it.get("ship_cents"):
+        return 0
+    return int((Decimal(str(it.get("qty") or 0)) * it["ship_cents"]).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
 def parse_reminders(form):
@@ -838,6 +942,7 @@ def parse_items(form):
     qtys = form.getlist("item_qty")
     prices = form.getlist("item_price")
     taxables = form.getlist("item_taxable")
+    ships = form.getlist("item_ship")
     for idx, desc in enumerate(descs):
         desc = desc.strip()
         qty_s = qtys[idx] if idx < len(qtys) else ""
@@ -845,17 +950,21 @@ def parse_items(form):
         taxable = (taxables[idx] if idx < len(taxables) else "1") == "1"
         if not desc and not price_s.strip():
             continue
-        row = {"description": desc, "qty": qty_s, "price": price_s, "taxable": taxable}
+        ship_s = ships[idx].strip() if idx < len(ships) else ""
+        row = {"description": desc, "qty": qty_s, "price": price_s, "taxable": taxable, "ship": ship_s, "ship_cents": 0}
         try:
             if not desc:
                 raise ValueError("needs a description")
             qty = to_decimal(qty_s or "1", "quantity")
             unit = to_cents(price_s)
+            row["ship_cents"] = to_cents(ship_s)
+            if row["ship_cents"] < 0:
+                raise ValueError("shipping can't be less than $0")
             row.update(qty=str(qty), unit_cents=unit,
                        amount_cents=int((qty * unit).quantize(Decimal("1"), rounding=ROUND_HALF_UP)))
         except ValueError as e:
             errors.append(f"Line {idx + 1}: {e}")
-            row.update(unit_cents=0, amount_cents=0)
+            row.update(unit_cents=0, amount_cents=0, ship_cents=0)
         items.append(row)
     if not items:
         errors.append("Add at least one line item.")
@@ -891,6 +1000,8 @@ def invoice_new():
             for e in errors:
                 flash(e, "error")
             return render_template("invoice_form.html", **_form_context(data, items, True)), 400
+        if not data["discount_given"]:
+            data["etransfer_discount"] = s["etransfer_discount"]
         iid = save_invoice(None, data, items)
         _remember_new_etransfer(data)
         flash("Invoice created.", "ok")
@@ -903,7 +1014,7 @@ def invoice_new():
         "issue_date": day.isoformat(),
         "due_date": (day + timedelta(days=int(s["default_due_days"] or 0))).isoformat(),
         "tax_name": s["tax_name"], "tax_rate": s["tax_rate"], "notes": s["default_notes"], "terms": s["default_terms"],
-        "etransfer_email": s["etransfer_email"],
+        "etransfer_email": s["etransfer_email"], "etransfer_discount": s["etransfer_discount"],
         "number": "", "discount": "",
     }
     items = [{"description": "", "qty": "1", "price": "", "taxable": True}]
@@ -933,7 +1044,9 @@ def invoice_edit(iid):
         if not data["reminders_given"]:
             data["reminders"] = inv["reminders"]
         if not data["ship_given"]:
-            data.update(shipping_of(inv))
+            data.update(shipping_of(inv), ship_mode="total")       # the lines' own costs weren't sent: keep the sum
+        if not data["discount_given"]:
+            data["etransfer_discount"] = inv["etransfer_discount"]
         if data["number"] and data["number"] != inv["number"]:
             if q("SELECT 1 FROM invoices WHERE number=? AND id<>?", (data["number"], iid), one=True):
                 errors.append(f"Invoice number {data['number']} is already used.")
@@ -953,7 +1066,8 @@ def invoice_edit(iid):
         flash("Invoice saved.", "ok")
         return redirect(url_for("invoice_view", iid=iid))
     items = [{"description": r["description"], "qty": fmt_qty(r["qty"]), "price": plain_money(r["unit_cents"]),
-              "taxable": bool(r["taxable"])} for r in q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (iid,))]
+              "taxable": bool(r["taxable"]), "ship": plain_money(r["ship_cents"]) if r["ship_cents"] else ""}
+             for r in q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (iid,))]
     data = dict(inv)
     data["discount"] = plain_money(inv["discount_cents"]) if inv["discount_cents"] else ""
     data["ship_cost"] = plain_money(inv["ship_cents"]) if inv["ship_cents"] else ""
@@ -1012,16 +1126,16 @@ def _insert_invoice(con, data, items, owner_id, status, created_event, recurring
 
 def _save_shipping(con, iid, data):
     s_ = shipping_of(data)
-    con.execute("UPDATE invoices SET " + ",".join(f"{k}=?" for k in SHIP_FIELDS) + " WHERE id=?",
-                [s_[k] for k in SHIP_FIELDS] + [iid])
+    con.execute("UPDATE invoices SET " + ",".join(f"{k}=?" for k in SHIP_FIELDS) + ", etransfer_discount=? WHERE id=?",
+                [s_[k] for k in SHIP_FIELDS] + [data.get("etransfer_discount"), iid])
 
 
 def _insert_items(con, table, key, owner_id, items, with_amount):
     for pos, it in enumerate(items):
-        cols = f"{key},position,description,qty,unit_cents,taxable" + (",amount_cents" if with_amount else "")
+        cols = f"{key},position,description,qty,unit_cents,taxable" + (",amount_cents,ship_cents" if with_amount else "")
         vals = [owner_id, pos, it["description"], it["qty"], it["unit_cents"], 1 if it["taxable"] else 0]
         if with_amount:
-            vals.append(it["amount_cents"])
+            vals += [it["amount_cents"], it.get("ship_cents", 0)]
         con.execute(f"INSERT INTO {table}({cols}) VALUES({','.join('?' * len(vals))})", vals)
 
 
@@ -1061,15 +1175,15 @@ def save_invoice(iid, data, items, old=None, new_status=L.DRAFT):
     return iid
 
 
-def set_status(con, inv, new_status, event=None, paid_delta=0):
+def set_status(con, inv, new_status, event=None, paid_delta=0, credit_delta=0):
     """Write a status decided by the lifecycle module, inside the caller's transaction."""
     ts = now_iso()
     con.execute(
-        """UPDATE invoices SET status=?, paid_cents=paid_cents+?,
+        """UPDATE invoices SET status=?, paid_cents=paid_cents+?, credit_cents=credit_cents+?,
              sent_at=CASE WHEN ? IN ('sent','partial','paid') THEN COALESCE(sent_at, ?) ELSE sent_at END,
              paid_at=CASE WHEN ?='paid' THEN COALESCE(paid_at, ?) ELSE NULL END
            WHERE id=?""",
-        (new_status, paid_delta, new_status, ts, new_status, ts, inv["id"]))
+        (new_status, paid_delta, credit_delta, new_status, ts, new_status, ts, inv["id"]))
     if event:
         add_event(inv["id"], event, con)
     if new_status == L.PAID and inv["status"] != L.PAID:
@@ -1170,7 +1284,11 @@ def payment_add(iid):
     try:
         L.require(state(inv), actor(), L.RECORD_PAYMENT)
         amount = to_cents(request.form.get("amount"))
-        new_status = L.after_payment(state(inv), amount)
+        credit = 0
+        if request.form.get("method") == "e-Transfer":
+            new_status, credit = L.after_etransfer(state(inv), amount, etransfer_offer(inv)["discount"])
+        else:
+            new_status = L.after_payment(state(inv), amount)
         paid_on = request.form.get("paid_on") or today().isoformat()
         datetime.strptime(paid_on, "%Y-%m-%d")
     except (L.LifecycleError, ValueError) as e:
@@ -1181,15 +1299,15 @@ def payment_add(iid):
         pend = None
     with db() as con:
         con.execute("""INSERT INTO payments(invoice_id,method,amount_cents,paid_on,reference,note,created_by,created_at,
-                       helcim_transaction_id) VALUES(?,?,?,?,?,?,?,?,?)""",
+                       helcim_transaction_id,discount_cents) VALUES(?,?,?,?,?,?,?,?,?,?)""",
                     (iid, method, amount, paid_on, request.form.get("reference", "").strip(),
                      request.form.get("note", "").strip(), current_user()["id"], now_iso(),
-                     pend["helcim_transaction_id"] if pend else None))
+                     pend["helcim_transaction_id"] if pend else None, credit))
         if pend:            # the Bank payment on its way is this one: don't record it again when it clears
             con.execute("UPDATE pending_bank SET status='cleared', resolved_at=? WHERE id=?", (now_iso(), pend["id"]))
-        set_status(con, inv, new_status, f"{money(amount)} {method} payment recorded by {current_user()['name']}",
-                   paid_delta=amount)
-    flash(f"{money(amount)} payment recorded.", "ok")
+        set_status(con, inv, new_status, f"{money(amount)} {method} payment recorded by {current_user()['name']}"
+                   + (f" ({money(credit)} e-Transfer discount)" if credit else ""), paid_delta=amount, credit_delta=credit)
+    flash(f"{money(amount)} payment recorded." + (f" The {money(credit)} e-Transfer discount was applied." if credit else ""), "ok")
     return redirect(url_for("invoice_view", iid=iid))
 
 
@@ -1204,12 +1322,12 @@ def payment_delete(iid, pid):
         L.require(state(inv), actor(), L.REMOVE_PAYMENT)
     except L.LifecycleError as e:
         return refuse(iid, e)
-    new_status = L.after_payment_removed(state(inv), p["amount_cents"])
+    new_status = L.after_payment_removed(state(inv), p["amount_cents"] + p["discount_cents"])
     with db() as con:
         con.execute("DELETE FROM payments WHERE id=?", (pid,))
         set_status(con, inv, new_status,
                    f"{money(p['amount_cents'])} {p['method']} payment removed by {current_user()['name']}",
-                   paid_delta=-p["amount_cents"])
+                   paid_delta=-p["amount_cents"], credit_delta=-p["discount_cents"])
     flash("Payment removed.", "ok")
     return redirect(url_for("invoice_view", iid=iid))
 
@@ -1221,13 +1339,13 @@ def invoice_duplicate(iid):
     s = settings()
     day = today()
     data = {k: inv[k] for k in ("client_name", "client_email", "client_phone", "client_address", "tax_name",
-                                 "tax_rate", "notes", "terms", "etransfer_email", "reminders")}
+                                 "tax_rate", "notes", "terms", "etransfer_email", "reminders", "etransfer_discount")}
     data.update(issue_date=day.isoformat(),
                 due_date=(day + timedelta(days=int(s["default_due_days"] or 0))).isoformat(),
                 discount_cents=inv["discount_cents"], number="", save_client=False)
     data.update(shipping_of(inv), ship_tracking="")         # a new parcel gets its own tracking number
     items = [{"description": r["description"], "qty": r["qty"], "unit_cents": r["unit_cents"],
-              "taxable": bool(r["taxable"]), "amount_cents": r["amount_cents"]}
+              "taxable": bool(r["taxable"]), "amount_cents": r["amount_cents"], "ship_cents": r["ship_cents"]}
              for r in q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (iid,))]
     new_id = save_invoice(None, data, items)
     flash(f"Copied {inv['number']} into a new draft.", "ok")
@@ -1265,6 +1383,7 @@ def invoice_email_parts(inv, for_preview=False, kind="invoice"):
     message = fill_template(s[body_key], inv)
     ctx = dict(inv=inv, items=items, payments=payments, message=message, link=public_url(inv),
                balance=L.balance(L.Invoice.from_row(inv)), bank_pending=bank_pending(inv["id"]), etransfer=etransfer_email_for(inv),
+               offer=etransfer_offer(inv),
                logo_src=(url_for("uploads", name=s["logo"]) if for_preview else "cid:logo") if s["logo"] else "")
     return (fill_template(s[subject_key], inv), render_template("email_invoice.txt", **ctx),
             render_template("email_invoice.html", **ctx))
@@ -1348,17 +1467,20 @@ def invoice_email(iid):
     if not smtp_ready():
         flash("Email sending isn't set up (SMTP settings). Use 'Open in email app' instead.", "error")
         return redirect(url_for("invoice_view", iid=iid))
-    s = settings()
+    kind = request.form.get("kind") if request.form.get("kind") in EMAIL_KINDS else "invoice"
+    if kind != "invoice" and not L.client_should_pay(state(inv)):
+        flash("There's nothing to remind the client about right now.", "error")
+        return redirect(url_for("invoice_view", iid=iid))
     try:
-        send_invoice_email(inv, to)
+        send_invoice_email(inv, to, kind)
     except Exception as e:  # noqa: BLE001
         log.exception("Email failed")
         flash(f"Email failed: {e}", "error")
         return redirect(url_for("invoice_view", iid=iid))
     with db() as con:
         new_status = L.after_send(state(inv)) if inv["status"] == L.DRAFT else inv["status"]
-        set_status(con, inv, new_status, f"Emailed to {to} by {current_user()['name']}")
-    flash(f"Invoice emailed to {to}.", "ok")
+        set_status(con, inv, new_status, f"{'Emailed' if kind == 'invoice' else 'Reminder emailed'} to {to} by {current_user()['name']}")
+    flash(f"{'Invoice' if kind == 'invoice' else 'Reminder'} emailed to {to}.", "ok")
     return redirect(url_for("invoice_view", iid=iid))
 
 
@@ -1900,6 +2022,7 @@ def _catalog_form(form):
     try:
         data["qty"] = str(to_decimal(form.get("qty") or "1", "quantity"))
         data["unit_cents"] = max(0, to_cents(form.get("price")))
+        data["ship_cents"] = max(0, to_cents(form.get("ship")))
     except ValueError as e:
         errors.append(str(e))
     return data, errors
@@ -1915,9 +2038,9 @@ def catalog_page():
                 flash(e, "error")
         else:
             ts = now_iso()
-            x("INSERT INTO catalog(name,description,qty,unit_cents,taxable,created_by,created_at,updated_at) "
-              "VALUES(?,?,?,?,?,?,?,?)", (data["name"], data["description"], data["qty"], data["unit_cents"],
-                                          data["taxable"], current_user()["id"], ts, ts))
+            x("INSERT INTO catalog(name,description,qty,unit_cents,taxable,ship_cents,created_by,created_at,updated_at) "
+              "VALUES(?,?,?,?,?,?,?,?,?)", (data["name"], data["description"], data["qty"], data["unit_cents"],
+                                            data["taxable"], data["ship_cents"], current_user()["id"], ts, ts))
             flash(f"Saved item '{data['name']}' added.", "ok")
         return redirect(url_for("catalog_page"))
     return render_template("catalog.html", catalog=catalog_items())
@@ -1937,8 +2060,9 @@ def catalog_update(item_id):
         for e in errors:
             flash(e, "error")
     else:
-        x("UPDATE catalog SET name=?,description=?,qty=?,unit_cents=?,taxable=?,updated_at=? WHERE id=?",
-          (data["name"], data["description"], data["qty"], data["unit_cents"], data["taxable"], now_iso(), item_id))
+        x("UPDATE catalog SET name=?,description=?,qty=?,unit_cents=?,taxable=?,ship_cents=?,updated_at=? WHERE id=?",
+          (data["name"], data["description"], data["qty"], data["unit_cents"], data["taxable"], data["ship_cents"],
+           now_iso(), item_id))
         flash(f"Saved item '{data['name']}' updated.", "ok")
     return redirect(url_for("catalog_page"))
 
@@ -2194,7 +2318,8 @@ def _create_period_invoice(r, start):
             "issue_date": start.isoformat(),
             "due_date": (start + timedelta(days=int(settings()["default_due_days"] or 0))).isoformat(),
             "tax_name": r["tax_name"], "tax_rate": r["tax_rate"], "discount_cents": r["discount_cents"],
-            "notes": r["notes"], "terms": r["terms"], "etransfer_email": r["etransfer_email"]}
+            "notes": r["notes"], "terms": r["terms"], "etransfer_email": r["etransfer_email"],
+            "etransfer_discount": settings()["etransfer_discount"]}
     total = compute_totals(items, r["tax_rate"], r["discount_cents"])["total"]
     status = L.after_send(L.Invoice(L.DRAFT, total, 0, data["due_date"], r["created_by"]))
     try:
@@ -2472,7 +2597,7 @@ def uploads(name):
 TEXT_SETTINGS = ["business_name", "business_address", "business_email", "business_phone", "business_website",
                  "tax_number_label", "tax_number", "accent_color", "invoice_title", "invoice_prefix", "next_number",
                  "default_due_days", "tax_name", "tax_rate", "currency", "default_notes", "default_terms",
-                 "creator_label", "etransfer_email", "etransfer_emails", "etransfer_instructions", "email_subject", "email_body",
+                 "creator_label", "etransfer_email", "etransfer_discount", "etransfer_emails", "etransfer_instructions", "email_subject", "email_body",
                  "smtp_host", "smtp_port", "smtp_security", "smtp_user", "smtp_from"]
 BOOL_SETTINGS = ["show_artist", "etransfer_enabled", "helcim_enabled", "helcim_fee"]
 
@@ -2493,6 +2618,10 @@ def settings_page():
             errors.append("Default due days must be a whole number.")
         try:
             to_decimal(vals["tax_rate"], "tax rate")
+        except ValueError as e:
+            errors.append(str(e))
+        try:
+            vals["etransfer_discount"] = check_etransfer_discount(vals["etransfer_discount"])
         except ValueError as e:
             errors.append(str(e))
         if vals["currency"] not in ("CAD", "USD"):
@@ -2665,13 +2794,14 @@ def export_csv():
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(["Number", "Status", "Client", "Client email", "Issue date", "Due date", "Subtotal", "Discount",
-                "Tax name", "Tax", "Total", "Paid", "Balance", "Created by", "Shipping"])
+                "Tax name", "Tax", "Total", "Paid", "Balance", "Created by", "Shipping", "e-Transfer discount"])
     for r in q("""SELECT i.*, u.name AS artist_name FROM invoices i LEFT JOIN users u ON u.id=i.created_by
                   ORDER BY i.id"""):
         w.writerow([r["number"], r["status"], r["client_name"], r["client_email"], r["issue_date"], r["due_date"],
                     plain_money(r["subtotal_cents"]), plain_money(r["discount_cents"]), r["tax_name"],
                     plain_money(r["tax_cents"]), plain_money(r["total_cents"]), plain_money(r["paid_cents"]),
-                    plain_money(r["total_cents"] - r["paid_cents"]), r["artist_name"], plain_money(r["ship_cents"])])
+                    plain_money(r["total_cents"] - r["paid_cents"] - r["credit_cents"]), r["artist_name"],
+                    plain_money(r["ship_cents"]), plain_money(r["credit_cents"])])
     return Response(out.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": f"attachment; filename=invoices-{today()}.csv"})
 

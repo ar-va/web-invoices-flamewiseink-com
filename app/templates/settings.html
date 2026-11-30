@@ -2,14 +2,19 @@
 {% block title %}Settings{% endblock %}
 {% block content %}
 <h1>Settings</h1>
-<form method="post" enctype="multipart/form-data" class="settings">
+<div class="with-nav">
+<nav class="side-nav" aria-label="Settings sections">
+  {% for id, label in [('business', 'Business'), ('look', 'Look'), ('defaults', 'Invoice defaults'), ('payments', 'Payments'), ('email', 'Email sending'), ('message', 'Email message'), ('reminders', 'Reminders'), ('backups', 'Backups')] %}<a href="#{{ id }}">{{ label }}</a>{% endfor %}
+</nav>
+<div>
+<form method="post" enctype="multipart/form-data" class="settings" data-guard>
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
 
-  <section class="card">
+  <section class="card" id="business">
     <h2>Business</h2>
     <div class="grid2">
       <label>Business name <input name="business_name" value="{{ s.business_name }}" required></label>
-      <label>Contact email <span class="muted small">— on invoices, client page and email replies</span> <input name="business_email" value="{{ s.business_email }}"></label>
+      <label>Contact email <span class="muted">(on invoices, client page and email replies)</span> <input name="business_email" value="{{ s.business_email }}"></label>
       <label>Phone <input name="business_phone" value="{{ s.business_phone }}"></label>
       <label>Website <input name="business_website" value="{{ s.business_website }}"></label>
       <label>Address <textarea name="business_address" rows="3">{{ s.business_address }}</textarea></label>
@@ -20,7 +25,7 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card" id="look">
     <h2>Look</h2>
     <div class="grid2">
       <div>
@@ -28,7 +33,7 @@
         {% if s.logo %}<div class="logo-preview"><img src="{{ url_for('uploads', name=s.logo) }}" alt=""><label class="check"><input type="checkbox" name="remove_logo"> Remove logo</label></div>{% endif %}
       </div>
       <div>
-        <label>Accent color <span class="color-row"><input type="color" id="accent_picker" value="{{ s.accent_color }}"><input name="accent_color" id="accent_color" value="{{ s.accent_color }}"></span></label>
+        <label>Accent color <span class="color-row"><input type="color" id="accent_picker" value="{{ s.accent_color }}"><input name="accent_color" id="accent_color" aria-label="Accent color code" value="{{ s.accent_color }}"></span></label>
         <label>Document title <input name="invoice_title" value="{{ s.invoice_title }}"></label>
         <label class="check"><input type="checkbox" name="show_artist" {% if s.show_artist == '1' %}checked{% endif %}> Show who created the invoice</label>
         <label>Label for that line <input name="creator_label" value="{{ s.creator_label }}" placeholder="Prepared by"></label>
@@ -36,12 +41,12 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card" id="defaults">
     <h2>Invoice defaults</h2>
     <div class="grid3">
       <label>Number prefix <input name="invoice_prefix" value="{{ s.invoice_prefix }}"></label>
-      <label>Next number <input name="next_number" value="{{ s.next_number }}" inputmode="numeric"></label>
-      <label>Due in (days) <input name="default_due_days" value="{{ s.default_due_days }}" inputmode="numeric"></label>
+      <label>Next number <input name="next_number" id="next_number" value="{{ s.next_number }}" inputmode="numeric"></label>
+      <label>Due in (days) <input name="default_due_days" id="default_due_days" value="{{ s.default_due_days }}" inputmode="numeric"></label>
       <label>Tax name <input name="tax_name" value="{{ s.tax_name }}"></label>
       <label>Tax rate % <input name="tax_rate" value="{{ s.tax_rate }}" inputmode="decimal"></label>
       <label>Currency <select name="currency">{% for c in ['CAD','USD'] %}<option {% if s.currency == c %}selected{% endif %}>{{ c }}</option>{% endfor %}</select></label>
@@ -59,10 +64,14 @@
       <div>
         <label class="check"><input type="checkbox" name="etransfer_enabled" {% if s.etransfer_enabled == '1' %}checked{% endif %}> Show Interac e-Transfer instructions</label>
         <label>Default e-Transfer email <input name="etransfer_email" value="{{ s.etransfer_email }}"></label>
-        <label>Other e-Transfer emails <span class="muted small">— one per line, shown in the e-Transfer dropdown on invoices</span>
+        <label>e-Transfer discount % <span class="hint">Off the price before tax when a client pays by e-Transfer. Used for new invoices, and you can change it on each one. 0 for none.</span>
+          <input name="etransfer_discount" id="etransfer_discount" value="{{ s.etransfer_discount }}" inputmode="decimal"></label>
+        <p class="small muted">Quote clients the full price: the discount comes off it. Tax stays as invoiced. Ask your accountant how it should be reported.</p>
+        {% if s.helcim_fee == '1' and s.etransfer_discount not in ('0', '') %}<p class="small danger">Card clients would pay Helcim's convenience fee and also miss this discount. Use one or the other.</p>{% endif %}
+        <label>Other e-Transfer emails <span class="muted">(one per line, shown in the e-Transfer dropdown on invoices)</span>
           <textarea name="etransfer_emails" rows="3" placeholder="artist@example.com&#10;deposits@flamewiseink.ca">{{ s.etransfer_emails }}</textarea></label>
         <label>Instructions <textarea name="etransfer_instructions" rows="4">{{ s.etransfer_instructions }}</textarea></label>
-        <p class="small muted">Placeholders: {amount} {email} {number} {balance} {total} {due_date} {client} {business}</p>
+        <p class="small muted">Placeholders: {amount} (the e-Transfer amount) {email} {number} {balance} {total} {due_date} {client} {business}</p>
       </div>
       <div>
         <label class="check"><input type="checkbox" name="helcim_enabled" {% if s.helcim_enabled == '1' %}checked{% endif %}> Offer card payments with Helcim</label>
@@ -105,7 +114,7 @@
     {% endif %}
   </section>
 
-  <section class="card">
+  <section class="card" id="message">
     <h2>Email message</h2>
     <label>Subject <input name="email_subject" value="{{ s.email_subject }}"></label>
     <label>Body <textarea name="email_body" rows="8">{{ s.email_body }}</textarea></label>
@@ -134,8 +143,9 @@
     <p class="small muted">The invoice summary and pay button are added below the message. Placeholders: {client} {number} {amount} {balance} {total} {due_date} {link} {email} {business}</p>
   </section>
 
-  <div class="actions"><button class="btn">Save settings</button></div>
+  <div class="savebar"><div class="sum"><span>Changes apply after you save</span></div><button class="btn">Save settings</button></div>
 </form>
+<div style="height:1.5rem"></div>
 
 {% if s.helcim_fee == '1' and helcim_token %}
 <section class="card">
@@ -176,6 +186,7 @@
   </form>
   <p class="small muted">Uses the saved settings, so save first.</p>
 </section>
+</div></div>
 {% endblock %}
 {% block scripts %}<script>
 initReminders();

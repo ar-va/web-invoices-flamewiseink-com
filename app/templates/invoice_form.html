@@ -1,71 +1,95 @@
 {% extends "base.html" %}
 {% block title %}{{ 'New invoice' if is_new else 'Edit ' ~ inv.number }}{% endblock %}
 {% block content %}
+{% set has_errors = get_flashed_messages(category_filter=['error']) %}
+{% if not is_new %}<a class="back" href="{{ url_for('invoice_view', iid=inv.id) }}">← {{ inv.number }}</a>{% endif %}
 <h1>{{ 'New invoice' if is_new else 'Edit invoice ' ~ inv.number }}</h1>
-<form method="post" id="invoice-form" class="invoice-form" autocomplete="off">
+<form method="post" id="invoice-form" class="invoice-form" autocomplete="off" data-guard>
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
 
-  <div class="grid2">
-    <section class="card">
-      <h2>Client</h2>
-      <label for="client_name" class="combo-label">Name</label>
-      <div class="combo">
-        <input name="client_name" value="{{ inv.client_name }}" required id="client_name" autocomplete="off"
-               role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="client-options"
-               placeholder="{{ 'Search saved clients or type a new name' if clients else 'Client name' }}">
-        <ul class="combo-list" id="client-options" role="listbox" hidden></ul>
-      </div>
-      <p class="small combo-status" id="client-status" aria-live="polite"></p>
-      <label>Email <input type="email" name="client_email" value="{{ inv.client_email or '' }}" id="client_email"></label>
-      <label>Phone <input name="client_phone" value="{{ inv.client_phone or '' }}" id="client_phone"></label>
-      <label>Address <textarea name="client_address" rows="2" id="client_address">{{ inv.client_address or '' }}</textarea></label>
-      <label class="check" id="save-client-row"><input type="checkbox" name="save_client" value="1" {% if inv.save_client is not defined or inv.save_client %}checked{% endif %}> Save this person to the client list</label>
-    </section>
-    <section class="card">
-      <h2>Details</h2>
-      {% if not is_new %}<label>Invoice number <input name="number" value="{{ inv.number }}"></label>{% else %}<p class="muted small">Number is assigned automatically ({{ s.invoice_prefix }}{{ s.next_number }}).</p>{% endif %}
-      <div class="grid2 tight">
-        <label>Issue date <input type="date" name="issue_date" value="{{ inv.issue_date }}" required></label>
-        <label>Due date <input type="date" name="due_date" value="{{ inv.due_date }}" required></label>
-      </div>
+  <section class="card">
+    <h2 class="step-title" data-n="1">Who is it for?</h2>
+    <label for="client_name" class="combo-label">Name</label>
+    <div class="combo">
+      <input name="client_name" value="{{ inv.client_name }}" required id="client_name" autocomplete="off"
+             role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="client-options"
+             placeholder="{{ 'Search saved clients or type a new name' if clients else 'Client name' }}">
+      <ul class="combo-list" id="client-options" role="listbox" aria-label="Saved clients" hidden></ul>
+    </div>
+    <p class="small combo-status" id="client-status" aria-live="polite"></p>
+    <div class="grid2 tight contact">
+      <label>Email <span class="muted">(for the invoice and reminders)</span> <input type="email" name="client_email" value="{{ inv.client_email or '' }}" id="client_email"></label>
+      <label>Phone <span class="muted">(optional)</span> <input type="tel" name="client_phone" value="{{ inv.client_phone or '' }}" id="client_phone"></label>
+    </div>
+    <label>Address <span class="muted">(optional)</span> <textarea name="client_address" rows="2" id="client_address">{{ inv.client_address or '' }}</textarea></label>
+    <label class="check" id="save-client-row"><input type="checkbox" name="save_client" value="1" {% if inv.save_client is not defined or inv.save_client %}checked{% endif %}> Save this person to the client list</label>
+  </section>
+
+  {% set editor_discount = inv.discount %}
+  {% set show_shipping = true %}
+  {% set items_title = 'What is it for?' %}
+  {% include "_items_editor.html" %}
+
+  <section class="card">
+    <h2 class="step-title" data-n="3">When is it due?</h2>
+    <div class="chips" role="group" aria-label="Payment terms">
+      {% for d, label in [(0, 'On receipt'), (7, '7 days'), (14, '14 days'), (30, '30 days')] %}<button type="button" class="chip" data-due="{{ d }}" aria-pressed="false">{{ label }}</button>{% endfor %}
+    </div>
+    <div class="grid2 tight">
+      <label>Issue date <input type="date" name="issue_date" id="issue_date" value="{{ inv.issue_date }}" required></label>
+      <label>Due date <input type="date" name="due_date" id="due_date" value="{{ inv.due_date }}" required></label>
+    </div>
+  </section>
+
+  <h2 class="muted">Optional</h2>
+  <details class="more" {% if has_errors %}open{% endif %}>
+    <summary>Tax and e-Transfer <span>{{ inv.tax_name or 'Tax' }} {{ inv.tax_rate }}%{% if s.etransfer_enabled == '1' and inv.etransfer_discount and inv.etransfer_discount != '0' %} · {{ inv.etransfer_discount }}% off by e-Transfer{% endif %}</span></summary>
+    <div class="inner">
       <div class="grid2 tight">
         <label>Tax name <input name="tax_name" value="{{ inv.tax_name or '' }}" id="tax_name"></label>
         <label>Tax rate % <input name="tax_rate" value="{{ inv.tax_rate }}" inputmode="decimal" id="tax_rate"></label>
       </div>
       {% set etransfer_current = inv.etransfer_email %}
       {% include "_etransfer_select.html" %}
-    </section>
-  </div>
+      {% if s.etransfer_enabled == '1' %}
+      <label>e-Transfer discount % <span class="hint">Off the price before tax when the client pays the rest by e-Transfer. 0 for none.</span>
+        <input name="etransfer_discount" id="etransfer_discount" value="{{ inv.etransfer_discount or '0' }}" inputmode="decimal"></label>
+      {% endif %}
+    </div>
+  </details>
+  <details class="more" id="reminders" {% if has_errors %}open{% endif %}>
+    <summary>Reminders <span>{{ {'default': rem_default if rem_default_on else 'off in Settings', 'custom': 'chosen for this invoice', 'none': 'none'}[rem_mode] }}</span></summary>
+    <div class="inner">
+      <p class="small muted">Emailed to the client until it's paid.</p>
+      <fieldset style="border:0;padding:0;margin:0"><legend class="sr-only">Reminders for this invoice</legend>
+      <label class="check"><input type="radio" name="reminder_mode" value="default" {% if rem_mode == 'default' %}checked{% endif %}> Use the default: {{ rem_default if rem_default_on else 'off in Settings' }}</label>
+      <label class="check"><input type="radio" name="reminder_mode" value="custom" {% if rem_mode == 'custom' %}checked{% endif %}> Choose for this invoice</label>
+      <div class="rem-custom" {% if rem_mode != 'custom' %}hidden{% endif %}>{% include "_reminders_editor.html" %}</div>
+      <label class="check"><input type="radio" name="reminder_mode" value="none" {% if rem_mode == 'none' %}checked{% endif %}> No reminders for this invoice</label>
+      </fieldset>
+    </div>
+  </details>
+  <details class="more" {% if has_errors %}open{% endif %}>
+    <summary>Notes and terms <span>{{ 'Added' if inv.notes or inv.terms else 'None' }}</span></summary>
+    <div class="inner">
+      <label>Notes <span class="muted">(shown on the invoice)</span> <textarea name="notes" rows="3">{{ inv.notes or '' }}</textarea></label>
+      <label>Terms <span class="muted">(shown at the bottom)</span> <textarea name="terms" rows="3">{{ inv.terms or '' }}</textarea></label>
+    </div>
+  </details>
+  {% if not is_new %}
+  <details class="more" {% if has_errors %}open{% endif %}>
+    <summary>Invoice number <span>{{ inv.number }}</span></summary>
+    <div class="inner"><label>Invoice number <input name="number" id="number" value="{{ inv.number }}"></label></div>
+  </details>
+  {% endif %}
 
-  {% set editor_discount = inv.discount %}
-  {% set show_shipping = true %}
-  {% include "_items_editor.html" %}
-
-  <div class="grid2">
-    <section class="card">
-      <h2>Notes <span class="muted small">(shown on invoice)</span></h2>
-      <textarea name="notes" rows="3">{{ inv.notes or '' }}</textarea>
-    </section>
-    <section class="card">
-      <h2>Terms <span class="muted small">(shown at bottom)</span></h2>
-      <textarea name="terms" rows="3">{{ inv.terms or '' }}</textarea>
-    </section>
-  </div>
-
-  <section class="card" id="reminders">
-    <h2>Reminders <span class="muted small">(emailed to the client until it's paid)</span></h2>
-    <label class="check"><input type="radio" name="reminder_mode" value="default" {% if rem_mode == 'default' %}checked{% endif %}> Use the default: {{ rem_default if rem_default_on else 'off in Settings' }}</label>
-    <label class="check"><input type="radio" name="reminder_mode" value="custom" {% if rem_mode == 'custom' %}checked{% endif %}> Choose for this invoice</label>
-    <div class="rem-custom" {% if rem_mode != 'custom' %}hidden{% endif %}>{% include "_reminders_editor.html" %}</div>
-    <label class="check"><input type="radio" name="reminder_mode" value="none" {% if rem_mode == 'none' %}checked{% endif %}> No reminders for this invoice</label>
-  </section>
-
-  <div class="actions">
+  <div class="savebar">
+    <div class="sum"><span>Total{% if is_new %} · {{ s.invoice_prefix }}{{ s.next_number }}{% endif %}</span><strong id="bar-total">$0.00</strong></div>
+    <a class="btn ghost cancel" href="{{ url_for('dashboard') if is_new else url_for('invoice_view', iid=inv.id) }}">Cancel</a>
     <button class="btn">{{ 'Create invoice' if is_new else 'Save changes' }}</button>
-    <a class="btn ghost" href="{{ url_for('dashboard') if is_new else url_for('invoice_view', iid=inv.id) }}">Cancel</a>
   </div>
 </form>
 
 <script id="clients-data" type="application/json">{{ clients|tojson }}</script>
 {% endblock %}
-{% block scripts %}<script>initInvoiceForm(); initReminders();</script>{% endblock %}
+{% block scripts %}<script>initInvoiceForm(); initReminders(); initDueChips();</script>{% endblock %}

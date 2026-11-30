@@ -4,7 +4,7 @@
 {% block head %}{% if helcim_ready() and not updating %}<script src="https://secure.helcim.app/helcim-pay/services/start.js"></script>{% endif %}{% endblock %}
 {% block content %}
 {% if updating %}
-<div class="card" style="text-align:center;padding:2.5rem 1.5rem">
+<div class="card done-card">
   {% if s.logo %}<img class="login-logo" src="{{ url_for('uploads', name=s.logo) }}" alt="">{% endif %}
   <h1>Invoice {{ inv.number }} is being updated</h1>
   <p class="muted">{{ s.business_name }} is making changes to this invoice. Please check back soon, the same link will work.</p>
@@ -12,31 +12,53 @@
 </div>
 {% else %}
 {% set balance = balance_of(inv) %}
-{% if preview %}<div class="flash info no-print">Preview — this is what your client sees{% if inv.status == 'draft' %}. While it's a draft, clients only see "being updated, check back soon"{% endif %}. <a href="{{ url_for('invoice_view', iid=inv.id) }}">Back to invoice</a></div>{% endif %}
-{% if just_paid %}<div class="flash ok no-print">Payment received. {% if balance <= 0 and inv.status != 'void' %}Paid in full, thank you!{% else %}Thank you!{% endif %} It's recorded on the invoice below.</div>{% endif %}
-{% if bank_pending and inv.status != 'void' and balance > 0 %}<div class="flash ok no-print">Thank you, your bank payment of {{ bank_pending.amount_cents|money }} is on its way. There's no need to pay again. Bank payments take a few business days to clear, and this invoice updates once yours does.</div>{% endif %}
+{% set offer = etransfer_offer(inv) %}
+{% set paid = balance <= 0 and inv.status != 'void' %}
+{% if preview %}<div class="flash info no-print">Preview: this is what your client sees{% if inv.status == 'draft' %}. While it's a draft, clients only see "being updated, check back soon"{% endif %}. <a href="{{ url_for('invoice_view', iid=inv.id) }}">Back to invoice</a></div>{% endif %}
+<header class="hello no-print">
+  {% if s.logo %}<img src="{{ url_for('uploads', name=s.logo) }}" alt="">{% endif %}
+  <div><h1>{{ s.business_name }}</h1><p class="muted">Invoice {{ inv.number }} for {{ inv.client_name }}</p></div>
+</header>
 
 {% if inv.status == 'void' %}
-  <div class="flash error">This invoice has been cancelled. No payment is needed.</div>
-{% elif balance > 0 and bank_pending %}
-{% elif balance > 0 %}
+  <div class="card"><h2>This invoice has been cancelled</h2><p>No payment is needed.</p></div>
+{% elif paid %}
+  <section class="card done done-card no-print" role="status">
+    <div class="tick" aria-hidden="true"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></div>
+    <h2>{% if just_paid %}Payment received. {% endif %}Paid in full. Thank you!</h2>
+    <p class="muted">{{ inv.total_cents|money }}{% if inv.paid_at %} · {{ inv.paid_at|localtime }}{% endif %}. Your record is below, ready to print or save.</p>
+    <button type="button" class="btn outline" onclick="window.print()">Print or save as PDF</button>
+  </section>
+{% elif bank_pending %}
+  <section class="card done done-card no-print" role="status">
+    <h2>Your bank payment of {{ bank_pending.amount_cents|money }} is on its way</h2>
+    <p>Thank you. There's no need to pay again. Bank payments take a few business days to clear, and this invoice updates once yours does.</p>
+  </section>
+{% else %}
+{% if just_paid %}<div class="flash ok no-print" role="status">Payment received. Thank you! It's recorded on the invoice below.</div>{% endif %}
 {% set overdue = display_status(inv) == 'overdue' %}
-<section class="pay-panel no-print">
-  <div class="pay-amount"><span>Amount due</span><strong>{{ balance|money }}</strong><span class="{{ 'danger' if overdue else 'muted' }} small">{{ 'Was due' if overdue else 'Due' }} {{ inv.due_date|datefmt }}</span></div>
+<section class="pay-panel no-print" aria-labelledby="due-h">
+  <div class="pay-amount"><span id="due-h">Amount due</span><strong>{{ balance|money }}</strong><span class="{{ 'danger' if overdue else 'muted' }}">{{ 'Was due' if overdue else 'Due' }} {{ inv.due_date|datefmt }}{% if due_words(inv) %} ({{ due_words(inv)|replace('due ', '')|replace('late', 'ago') }}){% endif %}</span></div>
   <div class="pay-options">
     {% if s.etransfer_enabled == '1' %}
-    <div class="pay-option">
-      <h2>Interac e-Transfer <span class="pill">Preferred</span></h2>
-      <div class="copy-row"><input readonly value="{{ etransfer_email_for(inv) }}" id="et-email" aria-label="e-Transfer email"><button class="btn small" data-copy="#et-email">Copy email</button></div>
-      <div class="copy-row"><input readonly value="{{ inv.number }}" id="et-ref" aria-label="Invoice number for the e-Transfer message"><button class="btn small ghost" data-copy="#et-ref">Copy invoice #</button></div>
-      <p class="small pre">{{ fill_template(s.etransfer_instructions, inv) }}</p>
+    <div class="pay-option first">
+      <h2>Interac e-Transfer {% if offer.discount %}<span class="pill save">Save {{ offer.discount|money }}</span>{% else %}<span class="pill">Preferred</span>{% endif %}</h2>
+      {% if offer.discount %}<p class="price">{{ offer.due|money }} <s><span class="sr-only">instead of </span>{{ balance|money }}</s></p>{% endif %}
+      <ul class="send-list">
+        <li><label class="lab" for="et-amount">Send exactly</label><div class="copy-row"><input readonly value="{{ offer.due|plain_money }}" id="et-amount"><button type="button" class="btn small ghost" data-copy="#et-amount">Copy<span class="sr-only"> amount</span></button></div></li>
+        <li><label class="lab" for="et-email">To this email</label><div class="copy-row"><input readonly value="{{ etransfer_email_for(inv) }}" id="et-email"><button type="button" class="btn small" data-copy="#et-email">Copy<span class="sr-only"> email</span></button></div></li>
+        <li><label class="lab" for="et-ref">With this message</label><div class="copy-row"><input readonly value="{{ inv.number }}" id="et-ref"><button type="button" class="btn small ghost" data-copy="#et-ref">Copy<span class="sr-only"> invoice number</span></button></div></li>
+      </ul>
+      <p class="small muted pre">{{ fill_template(s.etransfer_instructions, inv, true) }}</p>
+      <p class="small muted">We mark this invoice paid when your e-Transfer arrives.</p>
     </div>
     {% endif %}
     {% if helcim_ready() %}
     <div class="pay-option">
       <h2>{{ 'Card or bank payment' if s.helcim_fee == '1' else 'Credit or debit card' }}</h2>
+      {% if offer.discount %}<p class="price">{{ balance|money }}</p>{% endif %}
       <p class="small muted">Secure checkout by Helcim.{% if s.helcim_fee == '1' %} Paying by credit card, or a debit card with a Visa or Mastercard logo, adds a convenience fee, shown before you pay. Bank payment{% if s.etransfer_enabled == '1' %} and e-Transfer have{% else %} has{% endif %} no fee.{% endif %}</p>
-      <button class="btn full" id="pay-card"
+      <button type="button" class="btn full {{ 'outline' if s.etransfer_enabled == '1' }}" id="pay-card"
         data-start="{{ url_for('helcim_start', token=inv.token) }}"
         data-confirm="{{ url_for('helcim_confirm', token=inv.token) }}">Pay {{ balance|money }} {{ 'online' if s.helcim_fee == '1' else 'by card' }}</button>
       <p class="small" id="pay-status" role="status"></p>
@@ -44,11 +66,9 @@
     {% endif %}
   </div>
 </section>
-{% elif not just_paid %}
-  <div class="flash ok">Paid in full. Thank you!</div>
 {% endif %}
 
-<div class="public-tools no-print">{% if s.business_email %}<span class="small muted">Questions? <a href="mailto:{{ s.business_email }}">{{ s.business_email }}</a></span> · {% endif %}<button class="link" onclick="window.print()">Print or save as PDF</button></div>
+<div class="public-tools no-print">{% if s.business_email %}<span class="small muted">Questions? <a href="mailto:{{ s.business_email }}?subject=Invoice%20{{ inv.number|urlencode }}">{{ s.business_email }}</a></span>{% endif %}{% if not paid %}<button type="button" class="link" onclick="window.print()">Print or save as PDF</button>{% endif %}</div>
 <div class="paper">{% include "_doc.html" %}</div>
 {% endif %}
 {% endblock %}

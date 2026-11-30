@@ -65,7 +65,7 @@
     {% if balance > 0 and bank_pending %}
     <p style="margin:20px 0 0;font-size:14px;line-height:1.55;">Your bank payment of {{ bank_pending.amount_cents|money }} is on its way. There's no need to pay again.</p>
     {% elif balance > 0 and s.etransfer_enabled == '1' %}
-    <p style="margin:20px 0 0;font-size:14px;line-height:1.55;"><strong>Pay by Interac e-Transfer:</strong> send {{ balance|money }} to <strong>{{ etransfer }}</strong> and put <strong style="white-space:nowrap;">{{ inv.number }}</strong> in the message.</p>
+    <p style="margin:20px 0 0;font-size:14px;line-height:1.55;"><strong>Pay by Interac e-Transfer:</strong>{% if offer.discount %} save {{ offer.discount|money }}.{% endif %} Send {{ offer.due|money }} to <strong>{{ etransfer }}</strong> and put <strong style="white-space:nowrap;">{{ inv.number }}</strong> in the message.</p>
     {% endif %}
     <p style="margin:18px 0 20px;font-size:13px;line-height:1.5;color:{{ muted }};">Questions about this invoice? Reply to this email{% if s.business_email %} or write to {{ s.business_email }}{% endif %}.</p>
   </td></tr>

@@ -5,18 +5,18 @@
 <div class="grid2 wide-left">
   <section class="card">
     <h2>People</h2>
-    <table class="list compact">
-      <thead><tr><th>Name</th><th>Role</th><th>Active</th><th>New password</th><th></th></tr></thead>
+    <table class="list compact cards">
+      <thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Active</th><th scope="col">New password</th><th scope="col"><span class="sr-only">Save</span></th></tr></thead>
       <tbody>
       {% for u in users %}
       {% set fid = 'u-' ~ u.id %}
       <tr class="{% if not u.active %}inactive{% endif %}">
           <td><form id="{{ fid }}" method="post" action="{{ url_for('user_update', uid=u.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"></form>
               <strong>{{ u.name }}</strong><div class="small muted">{{ u.email }}</div></td>
-          <td><select name="role" form="{{ fid }}">{% for r, (label, _) in ROLES.items() %}<option value="{{ r }}" {% if u.role == r %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></td>
-          <td class="c"><input type="checkbox" name="active" form="{{ fid }}" {% if u.active %}checked{% endif %}></td>
-          <td><input type="password" name="password" form="{{ fid }}" placeholder="leave blank" autocomplete="new-password"></td>
-          <td><button class="btn small" form="{{ fid }}">Save</button></td>
+          <td data-label="Role"><select name="role" form="{{ fid }}" aria-label="Role of {{ u.name }}">{% for r, (label, _) in ROLES.items() %}<option value="{{ r }}" {% if u.role == r %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></td>
+          <td data-label="Active" class="c"><input type="checkbox" name="active" form="{{ fid }}" aria-label="{{ u.name }} can log in" {% if u.active %}checked{% endif %}></td>
+          <td data-label="New password"><input type="password" name="password" form="{{ fid }}" placeholder="Leave blank to keep" autocomplete="new-password" aria-label="New password for {{ u.name }}"></td>
+          <td class="plain"><button class="btn small ghost" form="{{ fid }}">Save<span class="sr-only"> {{ u.name }}</span></button></td>
       </tr>
       {% endfor %}
       </tbody>

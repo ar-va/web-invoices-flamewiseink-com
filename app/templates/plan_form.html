@@ -2,7 +2,7 @@
 {% block title %}{{ 'New monthly billing' if is_new else 'Edit monthly billing' }}{% endblock %}
 {% block content %}
 <h1>{{ 'New monthly billing' if is_new else 'Edit monthly billing' }}</h1>
-<form method="post" id="invoice-form" class="invoice-form" autocomplete="off">
+<form method="post" id="invoice-form" class="invoice-form" autocomplete="off" data-guard>
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <div class="grid2">
     <section class="card">
@@ -43,12 +43,12 @@
 
   <div class="grid2">
     <section class="card">
-      <h2>Notes <span class="muted small">(shown on each invoice)</span></h2>
-      <textarea name="notes" rows="3">{{ plan.notes or '' }}</textarea>
+      <h2><label for="p-notes" style="margin:0;font-size:inherit">Notes <span class="muted small">(shown on each invoice)</span></label></h2>
+      <textarea name="notes" id="p-notes" rows="3">{{ plan.notes or '' }}</textarea>
     </section>
     <section class="card">
-      <h2>Terms</h2>
-      <textarea name="terms" rows="3">{{ plan.terms or '' }}</textarea>
+      <h2><label for="p-terms" style="margin:0;font-size:inherit">Terms</label></h2>
+      <textarea name="terms" id="p-terms" rows="3">{{ plan.terms or '' }}</textarea>
     </section>
   </div>
   <div class="actions">

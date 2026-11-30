@@ -33,12 +33,14 @@ class Invoice:
     owner_id: int | None     # account that created it
     shared_with: frozenset = frozenset()   # Advertising accounts it was shared with
     bank_pending: bool = False             # a Bank payment is on its way (not a Payment yet)
+    credit_cents: int = 0                  # e-Transfer discount given (settles the Invoice, isn't money received)
 
     @classmethod
     def from_row(cls, row, shared_with=frozenset(), bank_pending=False):
         return cls(status=row["status"], total_cents=row["total_cents"], paid_cents=row["paid_cents"],
                    due_date=row["due_date"], owner_id=row["created_by"], shared_with=frozenset(shared_with),
-                   bank_pending=bool(bank_pending))
+                   bank_pending=bool(bank_pending),
+                   credit_cents=row["credit_cents"] if "credit_cents" in row.keys() else 0)
 
 
 @dataclass(frozen=True)
@@ -59,8 +61,20 @@ class CardOutcome:
 # ---------------------------------------------------------------- reading
 
 
+def settled(inv: Invoice) -> int:
+    """What no longer has to be paid: Payments plus any e-Transfer discount given."""
+    return inv.paid_cents + inv.credit_cents
+
+
 def balance(inv: Invoice) -> int:
-    return max(0, inv.total_cents - inv.paid_cents)
+    return max(0, inv.total_cents - settled(inv))
+
+
+def etransfer_discount(inv: Invoice, full_cents: int) -> int:
+    """The e-Transfer discount on what's still owed: the full discount, in proportion to the Balance."""
+    if inv.total_cents <= 0 or full_cents <= 0:
+        return 0
+    return min(balance(inv), (2 * full_cents * balance(inv) + inv.total_cents) // (2 * inv.total_cents))
 
 
 def is_overdue(inv: Invoice, today: date) -> bool:
@@ -152,7 +166,7 @@ def _settle(base: str, total: int, paid: int) -> str:
 
 
 def after_send(inv: Invoice) -> str:
-    return _settle(SENT, inv.total_cents, inv.paid_cents)
+    return _settle(SENT, inv.total_cents, settled(inv))
 
 
 def after_void(inv: Invoice) -> str:
@@ -164,11 +178,11 @@ def after_reopen(inv: Invoice) -> str:
 
 
 def after_edit(inv: Invoice, new_total_cents: int) -> str:
-    if new_total_cents < inv.paid_cents:
-        raise LifecycleError(
-            f"The new total can't be less than the ${inv.paid_cents / 100:,.2f} already received.")
+    if new_total_cents < settled(inv):
+        raise LifecycleError(f"The new total can't be less than the ${settled(inv) / 100:,.2f} already received"
+                             f"{' or discounted' if inv.credit_cents else ''}.")
     base = DRAFT if inv.status == DRAFT else SENT
-    return _settle(base, new_total_cents, inv.paid_cents)
+    return _settle(base, new_total_cents, settled(inv))
 
 
 def after_payment(inv: Invoice, amount_cents: int) -> str:
@@ -179,11 +193,20 @@ def after_payment(inv: Invoice, amount_cents: int) -> str:
         raise LifecycleError(
             f"That's more than the ${balance(inv) / 100:,.2f} still owed. "
             "Add a line item for tips or extras first.")
-    return _settle(SENT, inv.total_cents, inv.paid_cents + amount_cents)
+    return _settle(SENT, inv.total_cents, settled(inv) + amount_cents)
+
+
+def after_etransfer(inv: Invoice, amount_cents: int, discount_cents: int) -> tuple[str, int]:
+    """(status, discount given). The discount applies when the e-Transfer pays all that's left, less the discount."""
+    short = balance(inv) - amount_cents
+    if amount_cents > 0 and 0 < short <= discount_cents:
+        return PAID, short
+    return after_payment(inv, amount_cents), 0
 
 
 def after_payment_removed(inv: Invoice, amount_cents: int) -> str:
-    paid = max(0, inv.paid_cents - amount_cents)
+    """amount_cents includes the e-Transfer discount that came with the Payment."""
+    paid = max(0, settled(inv) - amount_cents)
     base = DRAFT if inv.status == DRAFT else SENT
     return _settle(base, inv.total_cents, paid)
 
@@ -197,7 +220,7 @@ def after_card_payment(inv: Invoice, charged_cents: int, fee_expected: bool = Fa
     """
     owed = balance(inv)
     applied = min(charged_cents, owed)
-    status = _settle(SENT, inv.total_cents, inv.paid_cents + applied)
+    status = _settle(SENT, inv.total_cents, settled(inv) + applied)
     extra = charged_cents - applied
     return CardOutcome(applied_cents=applied, extra_cents=extra, status=status,
                        needs_review=inv.status == VOID or (extra > 0 and not fee_expected))

@@ -44,14 +44,14 @@
   <section class="card">
     <h2>Invoices created</h2>
     {% if invoices %}
-    <table class="list compact">
+    <table class="list compact cards">
       <thead><tr><th>Number</th><th>Period</th><th class="r">Total</th><th class="r">Balance</th><th>Status</th></tr></thead>
       <tbody>
       {% for i in invoices %}
         {% set st = display_status(i) %}
         <tr><td><a href="{{ url_for('invoice_view', iid=i.id) }}">{{ i.number }}</a></td>
-            <td>{{ i.period_start|datefmt }}</td><td class="r">{{ i.total_cents|money }}</td>
-            <td class="r">{{ balance_of(i)|money }}</td><td><span class="badge {{ st }}">{{ st|status_label }}</span></td></tr>
+            <td data-label="Period">{{ i.period_start|datefmt }}</td><td data-label="Total" class="r">{{ i.total_cents|money }}</td>
+            <td data-label="Balance" class="r">{{ balance_of(i)|money }}</td><td data-label="Status"><span class="badge {{ st }}">{{ st|status_label }}</span></td></tr>
       {% endfor %}
       </tbody>
     </table>

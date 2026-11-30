@@ -1,55 +1,49 @@
-{# Shared line-item editor. Needs: items, catalog, editor_discount #}
-<section class="card">
-  <h2>Line items</h2>
+{# Shared line-item editor. Needs: items, catalog, editor_discount. With show_shipping: the invoice form's Shipping section #}
+{% set per_item = show_shipping and inv.ship and inv.ship_mode == 'items' %}
+{% macro row(it) %}
+  <tr class="item-row">
+    <td data-label="Description"><textarea name="item_desc" rows="1" placeholder="e.g. Tattoo session – forearm, 3 hrs" aria-label="Description">{{ it.description }}</textarea></td>
+    <td data-label="Qty"><input name="item_qty" value="{{ it.qty }}" inputmode="decimal" aria-label="Quantity"></td>
+    <td data-label="Price $"><input name="item_price" value="{{ it.price }}" inputmode="decimal" placeholder="0.00" aria-label="Price"></td>
+    {% if show_shipping %}<td data-label="Shipping each $" class="ship-cell" {% if not per_item %}hidden{% endif %}><input name="item_ship" value="{{ it.ship or '' }}" inputmode="decimal" placeholder="0.00" aria-label="Shipping for each"></td>{% endif %}
+    <td data-label="Tax" class="c"><input type="checkbox" class="tax-box" aria-label="Charge tax" {% if it.taxable %}checked{% endif %}><input type="hidden" name="item_taxable" value="{{ '1' if it.taxable else '0' }}"></td>
+    <td data-label="Amount" class="r amt">$0.00</td>
+    <td><button type="button" class="link remove" aria-label="Remove this line">✕</button></td>
+  </tr>
+{% endmacro %}
+<section class="card" id="items-section">
+  <h2 {% if items_title %}class="step-title" data-n="2"{% endif %}>{{ items_title or 'Line items' }}</h2>
   {% if catalog %}
   <div class="quick">
     <select id="add-saved" aria-label="Add a saved item">
       <option value="">+ Add a saved item…</option>
       {% for c in catalog %}
       <option data-desc="{{ c.description }}" data-qty="{{ c.qty|qty }}" data-price="{{ c.unit_cents|plain_money }}"
-              data-taxable="{{ c.taxable }}">{{ c.name }} · {{ c.unit_cents|money }}</option>
+              data-taxable="{{ c.taxable }}" data-ship="{{ c.ship_cents|plain_money if c.ship_cents else '' }}">{{ c.name }} · {{ c.unit_cents|money }}</option>
       {% endfor %}
     </select>
-    <a class="small muted" href="{{ url_for('catalog_page') }}" target="_blank" rel="noopener">Manage saved items</a>
+    <a class="small" href="{{ url_for('catalog_page') }}" target="_blank" rel="noopener">Manage saved items<span class="sr-only"> (opens in a new tab)</span></a>
   </div>
   {% else %}
   <p class="small muted">Tip: add items you use often on the <a href="{{ url_for('catalog_page') }}" target="_blank" rel="noopener">Saved items</a> page to pick them here.</p>
   {% endif %}
   <table class="items-edit">
-    <thead><tr><th>Description</th><th class="w-qty">Qty</th><th class="w-price">Price</th><th class="w-tax">Tax</th><th class="w-amt r">Amount</th><th></th></tr></thead>
-    <tbody id="items">
-    {% for it in items %}
-      <tr class="item-row">
-        <td><textarea name="item_desc" rows="1" placeholder="e.g. Tattoo session – forearm, 3 hrs">{{ it.description }}</textarea></td>
-        <td><input name="item_qty" value="{{ it.qty }}" inputmode="decimal"></td>
-        <td><input name="item_price" value="{{ it.price }}" inputmode="decimal" placeholder="0.00"></td>
-        <td class="c"><input type="checkbox" class="tax-box" {% if it.taxable %}checked{% endif %}><input type="hidden" name="item_taxable" value="{{ '1' if it.taxable else '0' }}"></td>
-        <td class="r amt">$0.00</td>
-        <td><button type="button" class="link remove" title="Remove line">✕</button></td>
-      </tr>
-    {% endfor %}
+    <thead><tr><th scope="col">Description</th><th scope="col" class="w-qty">Qty</th><th scope="col" class="w-price">Price</th>{% if show_shipping %}<th scope="col" class="w-ship ship-cell" {% if not per_item %}hidden{% endif %}>Shipping each</th>{% endif %}<th scope="col" class="w-tax">Tax</th><th scope="col" class="w-amt r">Amount</th><th scope="col" class="w-x"><span class="sr-only">Remove</span></th></tr></thead>
+    <tbody id="items" tabindex="-1">
+    {% for it in items %}{{ row(it) }}{% endfor %}
     </tbody>
   </table>
-  <button type="button" class="btn ghost" id="add-item">+ Add custom line</button>
+  <button type="button" class="btn ghost" id="add-item">+ Add a line</button>
 
   {% if show_shipping %}{% include "_shipping_editor.html" %}{% endif %}
 
   <div class="totals-edit">
     <div><span>Subtotal</span><span id="t-sub">$0.00</span></div>
-    <div><span>Discount $</span><input name="discount" value="{{ editor_discount or '' }}" inputmode="decimal" placeholder="0.00" id="discount"></div>
+    <div><label for="discount" style="margin:0;font-weight:400">Discount $</label><input name="discount" value="{{ editor_discount or '' }}" inputmode="decimal" placeholder="0.00" id="discount"></div>
     {% if show_shipping %}<div id="t-ship-row" {% if not inv.ship %}hidden{% endif %}><span>Shipping</span><span id="t-ship">$0.00</span></div>{% endif %}
     <div><span id="t-tax-label">Tax</span><span id="t-tax">$0.00</span></div>
     <div class="grand"><span>Total</span><span id="t-total">$0.00</span></div>
   </div>
 </section>
 
-<template id="row-template">
-  <tr class="item-row">
-    <td><textarea name="item_desc" rows="1"></textarea></td>
-    <td><input name="item_qty" value="1" inputmode="decimal"></td>
-    <td><input name="item_price" inputmode="decimal" placeholder="0.00"></td>
-    <td class="c"><input type="checkbox" class="tax-box" checked><input type="hidden" name="item_taxable" value="1"></td>
-    <td class="r amt">$0.00</td>
-    <td><button type="button" class="link remove" title="Remove line">✕</button></td>
-  </tr>
-</template>
+<template id="row-template">{{ row({'description': '', 'qty': '1', 'price': '', 'ship': '', 'taxable': true}) }}</template>

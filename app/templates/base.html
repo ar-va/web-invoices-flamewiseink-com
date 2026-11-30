@@ -4,16 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>{% block title %}Invoices{% endblock %} · {{ s.business_name }}</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=9">
+<title>{% if get_flashed_messages(category_filter=['error']) %}Error: {% endif %}{% block title %}Invoices{% endblock %} · {{ s.business_name }}</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=10">
 <style>:root{--accent: {{ s.accent_color }};--accent-strong: {{ accent_strong }};}</style>
 {% block head %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
+<a class="skip no-print" href="#main">Skip to content</a>
 {% if current_user() and not public %}
 {% set me = current_user() %}
 <header class="topbar no-print">
-  <a class="brand" href="{{ url_for('dashboard') }}">
+  <a class="brand" href="{{ url_for('dashboard') }}" aria-label="{{ s.business_name }}: invoices">
     {% if s.logo %}<img src="{{ url_for('uploads', name=s.logo) }}" alt="">{% endif %}
     <span class="brand-name">{{ s.business_name }}</span>
   </a>
@@ -55,13 +56,21 @@
   </div>
 </header>
 {% endif %}
-<main class="{% block main_class %}container{% endblock %}">
+<main id="main" tabindex="-1" class="{% block main_class %}container{% endblock %}">
   {% with msgs = get_flashed_messages(with_categories=true) %}
-    {% if msgs %}<div class="flashes no-print">{% for cat, m in msgs %}<div class="flash {{ cat }}">{{ m }}</div>{% endfor %}</div>{% endif %}
+    {% if msgs %}<div class="flashes no-print">
+      {% set errs = msgs|selectattr(0, 'equalto', 'error')|list %}
+      {% if errs %}<div class="error-summary" role="alert" tabindex="-1" aria-labelledby="problem">
+        <h2 id="problem">There's a problem</h2>
+        <ul>{% for _c, m in errs %}{% set field = error_field(m) %}<li>{% if field %}<a href="#{{ field }}" data-field="{{ field }}">{{ m }}</a>{% else %}{{ m }}{% endif %}</li>{% endfor %}</ul>
+      </div>{% endif %}
+      {% for cat, m in msgs if cat != 'error' %}<div class="flash {{ cat }}" role="status">{{ m }}</div>{% endfor %}
+    </div>{% endif %}
   {% endwith %}
   {% block content %}{% endblock %}
 </main>
-<script src="{{ url_for('static', filename='app.js') }}?v=9"></script>
+<div class="sr-only" role="status" aria-live="polite" id="announce"></div>
+<script src="{{ url_for('static', filename='app.js') }}?v=10"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

@@ -15,7 +15,7 @@ Issued {{ inv.issue_date|datefmt }} · Due {{ inv.due_date|datefmt }}
 
 View {% if balance > 0 and not bank_pending %}and pay {% endif %}online: {{ link }}
 {% if balance > 0 and bank_pending %}Your bank payment of {{ bank_pending.amount_cents|money }} is on its way. There's no need to pay again.
-{% elif balance > 0 and s.etransfer_enabled == '1' %}Pay by Interac e-Transfer: send {{ balance|money }} to {{ etransfer }} and put {{ inv.number }} in the message.
+{% elif balance > 0 and s.etransfer_enabled == '1' %}Pay by Interac e-Transfer:{% if offer.discount %} save {{ offer.discount|money }}.{% endif %} Send {{ offer.due|money }} to {{ etransfer }} and put {{ inv.number }} in the message.
 {% endif %}
 Questions? Reply to this email{% if s.business_email %} or write to {{ s.business_email }}{% endif %}.
 

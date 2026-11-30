@@ -4,24 +4,24 @@
 <h1>Clients</h1>
 <div class="grid2 wide-left">
   <section>
-    <form class="search" method="get" style="margin:0 0 .8rem">
-      <input type="search" name="q" value="{{ search }}" placeholder="Search name, email, phone">
+    <form class="search" role="search" method="get" style="margin:0 0 .9rem">
+      <input type="search" name="q" value="{{ search }}" placeholder="Search name, email, phone" aria-label="Search clients by name, email or phone">
     </form>
     {% if clients %}
-    <table class="list compact">
-      <thead><tr><th>Name</th><th>Contact</th><th class="r">Invoices</th><th></th></tr></thead>
+    <table class="list compact cards">
+      <thead><tr><th scope="col">Name</th><th scope="col">Contact</th><th scope="col" class="r">Invoices</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
       <tbody>
       {% for c in clients %}
         <tr>
           <td><strong>{{ c.name }}</strong>{% if c.plan_count %} <span class="badge sent">monthly</span>{% endif %}
             {% if c.notes %}<div class="small muted pre">{{ c.notes }}</div>{% endif %}</td>
-          <td class="small">{{ c.email or '' }}{% if c.phone %}<br>{{ c.phone }}{% endif %}</td>
-          <td class="r">{{ c.invoice_count }}</td>
-          <td class="r nowrap">
-            <a class="btn small ghost" href="{{ url_for('invoice_new', client_id=c.id) }}">New invoice</a>
-            <a class="btn small ghost" href="{{ url_for('plan_new', client_id=c.id) }}">Monthly</a>
-            {% if sees_all() %}<a class="small" href="{{ url_for('client_edit', cid=c.id) }}">Edit</a>{% endif %}
-          </td>
+          <td data-label="Contact" class="small">{{ c.email or '' }}{% if c.phone %}<br>{{ c.phone }}{% endif %}</td>
+          <td data-label="Invoices" class="r">{{ c.invoice_count }}</td>
+          <td class="r plain"><div class="btn-row" style="justify-content:flex-end;flex-wrap:nowrap">
+            <a class="btn small ghost" href="{{ url_for('invoice_new', client_id=c.id) }}">New invoice<span class="sr-only"> for {{ c.name }}</span></a>
+            <a class="btn small ghost" href="{{ url_for('plan_new', client_id=c.id) }}">Monthly<span class="sr-only"> billing for {{ c.name }}</span></a>
+            {% if sees_all() %}<a class="small" href="{{ url_for('client_edit', cid=c.id) }}">Edit<span class="sr-only"> {{ c.name }}</span></a>{% endif %}
+          </div></td>
         </tr>
       {% endfor %}
       </tbody>
@@ -39,7 +39,7 @@
       <label>Phone <input name="phone"></label>
       <label>Address <textarea name="address" rows="2"></textarea></label>
       <label>Notes <span class="muted small">(only staff see these)</span> <textarea name="notes" rows="2"></textarea></label>
-      <button class="btn full">Add client</button>
+      <button class="btn outline full">Add client</button>
     </form>
     <p class="small muted">Everyone can use this list. {% if not sees_all() %}Ask an Admin or Studio Manager to change or remove a client.{% endif %}</p>
   </section>

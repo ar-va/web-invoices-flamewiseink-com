@@ -22,6 +22,40 @@ def inv(status="sent", total=10000, paid=0, due="2026-12-03", owner=3, shared=()
                      shared_with=frozenset(shared))
 
 
+class ETransferDiscount(unittest.TestCase):
+    def i(self, **kw):
+        return L.Invoice(**{**inv(total=11300).__dict__, **kw})
+
+    def test_offer_follows_the_balance(self):
+        self.assertEqual(L.etransfer_discount(self.i(), 240), 240)
+        self.assertEqual(L.etransfer_discount(self.i(paid_cents=5650), 240), 120)
+        self.assertEqual(L.etransfer_discount(self.i(paid_cents=11300), 240), 0)
+        self.assertEqual(L.etransfer_discount(self.i(), 0), 0)
+        self.assertEqual(L.etransfer_discount(self.i(total_cents=0), 240), 0)
+        self.assertEqual(L.etransfer_discount(self.i(total_cents=3, paid_cents=1), 1), 1)      # rounds half up
+
+    def test_discounted_amount_settles_it(self):
+        self.assertEqual(L.after_etransfer(self.i(), 11060, 240), ("paid", 240))
+        self.assertEqual(L.after_etransfer(self.i(), 11200, 240), ("paid", 100))               # sent a bit more: smaller discount
+        self.assertEqual(L.after_etransfer(self.i(), 11300, 240), ("paid", 0))                 # paid in full anyway
+        self.assertEqual(L.after_etransfer(self.i(), 11059, 240), ("partial", 0))              # a cent short of the offer
+        self.assertEqual(L.after_etransfer(self.i(paid_cents=5650), 5530, 120), ("paid", 120))
+        for amount in (0, -5, 11301):
+            with self.assertRaises(L.LifecycleError):
+                L.after_etransfer(self.i(), amount, 240)
+
+    def test_discount_counts_as_settled_everywhere(self):
+        p = self.i(paid_cents=11060, credit_cents=240, status="paid")
+        self.assertEqual((L.balance(p), L.settled(p)), (0, 11300))
+        self.assertEqual(L.after_edit(p, 11300), "paid")
+        self.assertEqual(L.after_edit(p, 12000), "partial")
+        with self.assertRaisesRegex(L.LifecycleError, "received or discounted"):
+            L.after_edit(p, 11299)
+        self.assertNotIn(L.RECORD_PAYMENT, L.allowed_actions(p, ADMIN))
+        self.assertEqual(L.after_payment_removed(p, 11300), "sent")
+        self.assertEqual(L.after_card_payment(self.i(paid_cents=11000, credit_cents=240), 60).status, "paid")
+
+
 class BankPaymentOnItsWay(unittest.TestCase):
     def test_client_is_not_asked_to_pay_again(self):
         for status, paid in (("sent", 0), ("partial", 2500)):

@@ -15,22 +15,22 @@
   </div>
 </div>
 {% if plans %}
-<table class="list">
+<table class="list cards">
   <thead><tr><th>Client</th><th>Period</th><th class="r">Per month</th><th>Next invoice</th><th>Status</th>{% if sees_all() %}<th>Set up by</th>{% endif %}</tr></thead>
   <tbody>
   {% for r in plans %}
     <tr onclick="location.href='{{ url_for('plan_view', rid=r.id) }}'">
       <td><a href="{{ url_for('plan_view', rid=r.id) }}">{{ r.client_name }}</a></td>
-      <td>{{ schedule_label(r.anchor_day) }}</td>
-      <td class="r">{{ plan_total(r)|money }}</td>
-      <td>{{ plan_next_label(r) or '—' }}</td>
-      <td><span class="badge {{ 'paid' if r.status == 'active' else ('partial' if r.status == 'paused' else 'void') }}">{{ r.status|status_label }}</span></td>
-      {% if sees_all() %}<td class="muted">{{ r.owner_name or '' }}</td>{% endif %}
+      <td data-label="Period">{{ schedule_label(r.anchor_day) }}</td>
+      <td data-label="Per month" class="r">{{ plan_total(r)|money }}</td>
+      <td data-label="Next invoice">{{ plan_next_label(r) or '—' }}</td>
+      <td data-label="Status"><span class="badge {{ 'paid' if r.status == 'active' else ('partial' if r.status == 'paused' else 'void') }}">{{ r.status|status_label }}</span></td>
+      {% if sees_all() %}<td data-label="Set up by" class="muted">{{ r.owner_name or '' }}</td>{% endif %}
     </tr>
   {% endfor %}
   </tbody>
 </table>
 {% else %}
-<div class="empty card"><p>No monthly billing yet.</p><a class="btn" href="{{ url_for('plan_new') }}">+ New monthly billing</a></div>
+<div class="empty card"><h2>No monthly billing yet</h2><p class="muted">Set it up once and the invoice goes out by itself every month.</p><a class="btn" href="{{ url_for('plan_new') }}">+ New monthly billing</a></div>
 {% endif %}
 {% endblock %}

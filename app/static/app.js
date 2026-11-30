@@ -6,8 +6,10 @@ document.addEventListener('click', async (e) => {
   if (!el) return;
   const text = el.value || el.textContent;
   try { await navigator.clipboard.writeText(text); } catch (_) { el.select && el.select(); document.execCommand('copy'); }
-  const old = btn.textContent; btn.textContent = 'Copied ✓'; setTimeout(() => (btn.textContent = old), 1500);
+  const old = btn.innerHTML; btn.textContent = 'Copied ✓'; announce('Copied'); setTimeout(() => (btn.innerHTML = old), 1500);
 });
+
+function announce(text) { const el = document.getElementById('announce'); if (el) { el.textContent = ''; setTimeout(() => (el.textContent = text), 50); } }
 
 function fmtMoney(cents) {
   const neg = cents < 0; cents = Math.abs(Math.round(cents));
@@ -46,6 +48,15 @@ function initInvoiceForm() {
       target.querySelector('textarea').value = item.desc;
       target.querySelector('input[name=item_qty]').value = item.qty || '1';
       target.querySelector('input[name=item_price]').value = item.price || '';
+      const shipIn = target.querySelector('input[name=item_ship]');
+      if (shipIn) {
+        shipIn.value = item.ship || '';
+        // a product with its own shipping cost turns shipping on, unless a cost for the whole order was typed
+        if (item.ship && !document.getElementById('ship_cost').value) {
+          document.getElementById('ship').checked = true;
+          document.querySelector('input[name=ship_mode][value=items]').checked = true;
+        }
+      }
       const box = target.querySelector('.tax-box');
       box.checked = item.taxable !== '0';
       target.querySelector('input[name=item_taxable]').value = box.checked ? '1' : '0';
@@ -66,7 +77,13 @@ function initInvoiceForm() {
     const disc = Math.min(Math.max(0, Math.round(num(document.getElementById('discount').value) * 100)), sub);
     const rate = num(document.getElementById('tax_rate').value);
     const shipOn = document.getElementById('ship');            // not on the monthly billing form
-    const ship = shipOn && shipOn.checked ? Math.max(0, Math.round(num(document.getElementById('ship_cost').value) * 100)) : 0;
+    const perItem = shipOn && document.querySelector('input[name=ship_mode][value=items]').checked;
+    let ship = 0;
+    if (shipOn && shipOn.checked) ship = !perItem ? Math.max(0, Math.round(num(document.getElementById('ship_cost').value) * 100))
+      : [...tbody.querySelectorAll('.item-row')].reduce((sum, tr) => {
+        const qv = tr.querySelector('input[name=item_qty]').value.trim();
+        return sum + Math.round((qv === '' ? 1 : num(qv)) * Math.max(0, Math.round(num(tr.querySelector('input[name=item_ship]').value) * 100)));
+      }, 0);
     const taxableAfter = (sub ? taxable - disc * taxable / sub : 0) + (ship && document.getElementById('ship_taxable').checked ? ship : 0);
     const tax = Math.round(taxableAfter * rate / 100);
     document.getElementById('t-sub').textContent = fmtMoney(sub);
@@ -75,8 +92,12 @@ function initInvoiceForm() {
     if (shipOn) {
       document.querySelector('.ship-fields').hidden = document.getElementById('t-ship-row').hidden = !shipOn.checked;
       document.getElementById('t-ship').textContent = fmtMoney(ship);
+      document.querySelectorAll('.ship-cell').forEach(el => (el.hidden = !(shipOn.checked && perItem)));
+      document.querySelector('.ship-total').hidden = !!perItem;
     }
-    document.getElementById('t-total').textContent = fmtMoney(sub - disc + ship + tax);
+    const total = fmtMoney(sub - disc + ship + tax), bar = document.getElementById('bar-total');
+    document.getElementById('t-total').textContent = total;
+    if (bar) bar.textContent = total;
   }
 
   tbody.querySelectorAll('.item-row').forEach(wireRow);
@@ -84,10 +105,11 @@ function initInvoiceForm() {
   const saved = document.getElementById('add-saved');
   if (saved) saved.addEventListener('change', () => {
     const o = saved.selectedOptions[0];
-    if (o && o.dataset.desc !== undefined) addRow({ desc: o.dataset.desc, qty: o.dataset.qty, price: o.dataset.price, taxable: o.dataset.taxable });
+    if (o && o.dataset.desc !== undefined) addRow({ desc: o.dataset.desc, qty: o.dataset.qty, price: o.dataset.price, taxable: o.dataset.taxable, ship: o.dataset.ship });
     saved.value = '';
   });
   ['discount', 'tax_rate', 'tax_name'].forEach(id => document.getElementById(id).addEventListener('input', recalc));
+  document.querySelectorAll('input[name=ship_mode]').forEach(el => el.addEventListener('input', recalc));
   ['ship', 'ship_cost', 'ship_taxable'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', recalc); });
 
   const name = document.getElementById('client_name');
@@ -162,6 +184,34 @@ function initReminders() {
   const custom = document.querySelector('.rem-custom');
   if (custom) document.querySelectorAll('input[name=reminder_mode]').forEach(r =>
     r.addEventListener('change', () => { custom.hidden = r.value !== 'custom'; }));
+}
+
+// Due date chips: "14 days" and so on, counted from the issue date
+function initDueChips() {
+  const issue = document.getElementById('issue_date'), due = document.getElementById('due_date');
+  const chips = [...document.querySelectorAll('[data-due]')];
+  const days = () => Math.round((Date.parse(due.value + 'T00:00Z') - Date.parse(issue.value + 'T00:00Z')) / 864e5);
+  const sync = () => chips.forEach(c => c.setAttribute('aria-pressed', String(days() === +c.dataset.due)));
+  chips.forEach(c => c.addEventListener('click', () => {
+    if (!issue.value) return;
+    due.value = new Date(Date.parse(issue.value + 'T00:00Z') + c.dataset.due * 864e5).toISOString().slice(0, 10);
+    sync(); announce('Due ' + due.value);
+  }));
+  [issue, due].forEach(el => el.addEventListener('input', sync)); sync();
+}
+
+// Record a payment: the e-Transfer amount includes the discount, other methods take the full balance
+function initPayMethod() {
+  const m = document.getElementById('pay-method'), a = document.getElementById('pay-amount'), hint = document.getElementById('pay-hint');
+  if (!m || !a) return;
+  let typed = false;
+  a.addEventListener('input', () => { typed = true; });
+  const sync = () => {
+    const et = m.value === 'e-Transfer';
+    if (!typed) a.value = et ? a.dataset.etransfer : a.dataset.full;
+    if (hint) hint.hidden = !et;
+  };
+  m.addEventListener('change', sync); sync();
 }
 
 function initScheduleHint(locked) {
@@ -288,3 +338,46 @@ async function readJson(r) {
     ? `Cloudflare stopped the card payment request (HTTP ${r.status}${title ? ': ' + title.trim() : ''}). Please use e-Transfer for now.`
     : `The server answered with a web page instead of the payment details (HTTP ${r.status}${title ? ': ' + title.trim() : ''}). Please use e-Transfer for now.`);
 }
+
+// Form errors: focus the summary, put each message next to its field, open the section it's in
+(function () {
+  const box = document.querySelector('.error-summary');
+  if (!box) return;
+  box.querySelectorAll('a[data-field]').forEach((a, n) => {
+    const field = document.getElementById(a.dataset.field);
+    if (!field) return;
+    const open = () => { const d = field.closest('details'); if (d) d.open = true; };
+    open();
+    a.addEventListener('click', e => {
+      e.preventDefault(); open();
+      const target = field.matches('input,select,textarea') ? field : (field.querySelector('input:not([type=hidden]),textarea,select') || field);
+      target.focus(); target.scrollIntoView({ block: 'center' });
+    });
+    if (!field.matches('input,select,textarea')) return;
+    const msg = document.createElement('span');
+    msg.className = 'field-error'; msg.id = 'err-' + n; msg.textContent = a.textContent;
+    field.setAttribute('aria-invalid', 'true'); field.setAttribute('aria-describedby', msg.id);
+    field.insertAdjacentElement('afterend', msg);
+  });
+  box.focus();
+})();
+
+// A link to a closed section opens it
+(function () {
+  const open = () => { const el = location.hash.length > 1 && document.getElementById(location.hash.slice(1)); if (el && el.matches('details')) el.open = true; };
+  window.addEventListener('hashchange', open); open();
+})();
+
+// Unsaved changes: warn before leaving. Saving twice: the button is off while the first one is on its way
+document.querySelectorAll('form[data-guard]').forEach(f => {
+  let dirty = false;
+  f.addEventListener('input', () => { dirty = true; });
+  f.addEventListener('submit', () => { dirty = false; });
+  window.addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });
+});
+document.addEventListener('submit', e => {
+  const btn = e.submitter;
+  if (e.defaultPrevented || !btn || e.target.getAttribute('method') !== 'post') return;   // (a field may be named "method")
+  setTimeout(() => { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }, 0);
+});
+window.addEventListener('pageshow', () => document.querySelectorAll('button[aria-busy]').forEach(b => { b.disabled = false; b.removeAttribute('aria-busy'); }));

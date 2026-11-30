@@ -29,7 +29,7 @@ One priced entry on an Invoice: description, quantity and unit price.
 _Avoid_: Item, row
 
 **Shipping**:
-An optional part of one Invoice for products sent to the Client: method, cost, address and tracking number. Its cost is added after the discount and isn't a Line item.
+An optional part of one Invoice for products sent to the Client: method, cost, address and tracking number. One cost for the order, or a cost for each product. It's added after the discount and isn't a Line item.
 _Avoid_: Delivery, freight, postage
 
 **Payment**:
@@ -48,12 +48,16 @@ _Avoid_: Notification, nudge, dunning, chaser
 The Reminders set in Settings (off until an Admin turns them on). Every Invoice follows them, including Monthly billing Invoices, unless it has its own.
 _Avoid_: Reminder template, schedule
 
+**e-Transfer discount**:
+An optional percentage off the price before tax when a Client pays the rest of an Invoice by e-Transfer. Fixed when the Invoice is made. It settles the Invoice but isn't a Payment: no money was received for it. The tax stays as invoiced.
+_Avoid_: Cash discount, rebate, credit
+
 **Convenience fee**:
 What Helcim adds when a Client pays an Invoice online by card. Helcim keeps it, so it's noted on the Payment and never counts toward the Balance. Bank payments and e-Transfers have none.
 _Avoid_: Surcharge, card fee, processing fee
 
 **Balance**:
-What the Client still owes on an Invoice: its total minus its Payments. Staff pages say Balance; Clients see it as "Amount due" on the pay page and in emails, and "Balance due" on the invoice document.
+What the Client still owes on an Invoice: its total minus its Payments and any e-Transfer discount given. Staff pages say Balance; Clients see it as "Amount due" on the pay page and in emails, and "Balance due" on the invoice document.
 _Avoid_: Outstanding
 
 ## Invoice status

@@ -3,14 +3,18 @@
   <input type="hidden" name="ship_form" value="1">
   <label class="check"><input type="checkbox" name="ship" value="1" id="ship" {% if inv.ship %}checked{% endif %}> Add shipping to this invoice</label>
   <div class="ship-fields" {% if not inv.ship %}hidden{% endif %}>
+    <fieldset style="border:0;padding:0;margin:0 0 .6rem"><legend class="sr-only">How shipping is charged</legend>
+      <label class="check"><input type="radio" name="ship_mode" value="total" {% if inv.ship_mode != 'items' %}checked{% endif %}> One cost for the whole order</label>
+      <label class="check"><input type="radio" name="ship_mode" value="items" {% if inv.ship_mode == 'items' %}checked{% endif %}> A cost for each product <span class="muted small">(quantity × cost, set on each line above)</span></label>
+    </fieldset>
     <div class="grid3">
+      <label class="ship-total" {% if inv.ship_mode == 'items' %}hidden{% endif %}>Cost $ <input name="ship_cost" value="{{ inv.ship_cost or '' }}" inputmode="decimal" placeholder="0.00" id="ship_cost"></label>
       <label>Method <input name="ship_method" value="{{ inv.ship_method or '' }}" maxlength="80" list="ship-methods" placeholder="e.g. Canada Post Expedited"></label>
-      <label>Cost $ <input name="ship_cost" value="{{ inv.ship_cost or '' }}" inputmode="decimal" placeholder="0.00" id="ship_cost"></label>
-      <label>Tracking number <span class="muted small">(optional)</span> <input name="ship_tracking" value="{{ inv.ship_tracking or '' }}" maxlength="100" autocomplete="off"></label>
+      <label>Tracking number <span class="muted">(optional)</span> <input name="ship_tracking" value="{{ inv.ship_tracking or '' }}" maxlength="100" autocomplete="off"></label>
     </div>
     <datalist id="ship-methods">{% for m in ['Canada Post Regular', 'Canada Post Expedited', 'Canada Post Xpresspost', 'Purolator', 'UPS', 'FedEx', 'Local delivery', 'Studio pickup'] %}<option value="{{ m }}">{% endfor %}</datalist>
-    <label>Ship to <span class="muted small">(leave blank to use the client's address)</span> <textarea name="ship_to" rows="2" maxlength="500">{{ inv.ship_to or '' }}</textarea></label>
+    <label>Ship to <span class="hint">Leave blank to use the client's address</span> <textarea name="ship_to" rows="2" maxlength="500">{{ inv.ship_to or '' }}</textarea></label>
     <label class="check"><input type="checkbox" name="ship_taxable" id="ship_taxable" {% if inv.ship_taxable is not defined or inv.ship_taxable %}checked{% endif %}> Charge tax on shipping</label>
-    <p class="small muted">Shipping outside Ontario can change the tax rate. Set it under Details.</p>
+    <p class="small muted">Shipping outside Ontario can change the tax rate. Set it under Tax and e-Transfer.</p>
   </div>
 </div>
