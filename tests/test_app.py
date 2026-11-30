@@ -640,7 +640,7 @@ assert "Not found" in anon.get("/i/no-such-token").get_data(as_text=True)
 os.environ.pop("HELCIM_API_TOKEN")
 print("CARD ROUTE JSON TESTS PASSED")
 
-# --- Helcim refuses the convenience fee: checkout opens without it (and errors never use 502) ---
+# --- Helcim refuses the convenience fee: checkout never opens without it (and errors never use 502) ---
 os.environ["HELCIM_API_TOKEN"] = "t"
 with A.app.app_context():
     A.save_settings({"helcim_fee": "1"})
@@ -655,10 +655,13 @@ post(f"/invoices/{F}/status", {"action": "sent"})
 Ftok = row(F)["token"]
 with mock.patch.object(A.requests, "post", init_fee):
     r = anon.post(f"/i/{Ftok}/helcim/start", json={})
-assert r.status_code == 200 and r.get_json()["checkoutToken"] == "ct-fee", r.data
-assert seen[0].get("hasConvenienceFee") == 1 and seen[0].get("paymentMethod") == "cc-ach"
-assert "hasConvenienceFee" not in seen[1] and "paymentMethod" not in seen[1]
-assert any("without the convenience fee" in e for e in events(F))
+assert r.status_code == 400 and "e-Transfer" in r.get_json()["error"] and "checkoutToken" not in r.get_json(), r.data
+assert len(seen) == 1 and seen[0].get("hasConvenienceFee") == 1 and seen[0].get("paymentMethod") == "cc-ach"
+assert "digitalWallet" not in seen[0]
+assert any("refused the convenience fee" in e for e in events(F))
+with A.app.app_context():
+    assert A.q("SELECT COUNT(*) n FROM helcim_sessions WHERE invoice_id=?", (F,), one=True)["n"] == 0
+assert "Helcim refused the convenience fee" in get("/settings")
 def init_down(url, json=None, headers=None, timeout=None):
     return R(500, {"errors": "down"})
 with mock.patch.object(A.requests, "post", init_down):
@@ -667,13 +670,18 @@ assert r.status_code == 400 and r.is_json
 with A.app.app_context():
     A.save_settings({"helcim_fee": "0"})
 os.environ.pop("HELCIM_API_TOKEN")
-print("CONVENIENCE FEE FALLBACK TESTS PASSED")
+# fee off: an ordinary card checkout
+seen.clear()
+with mock.patch.object(A.requests, "post", init_fee):
+    os.environ["HELCIM_API_TOKEN"] = "t"; r = anon.post(f"/i/{Ftok}/helcim/start", json={}); os.environ.pop("HELCIM_API_TOKEN")
+assert r.status_code == 200 and "hasConvenienceFee" not in seen[0] and "paymentMethod" not in seen[0]
+print("CONVENIENCE FEE REQUIRED TESTS PASSED")
 
 # --- Fee Saver accepted; bank (ACH) payments ---
 os.environ["HELCIM_API_TOKEN"] = "t"
 with A.app.app_context():
     A.save_settings({"helcim_fee": "1"})
-assert "Pay $" in anon.get(f"/i/{Ftok}").get_data(as_text=True) and "Bank payment and e-Transfer have no fee" in anon.get(f"/i/{Ftok}").get_data(as_text=True)
+assert "Pay $" in anon.get(f"/i/{Ftok}").get_data(as_text=True) and "debit card with a Visa or Mastercard logo" in anon.get(f"/i/{Ftok}").get_data(as_text=True) and "Bank payment and e-Transfer have no fee" in anon.get(f"/i/{Ftok}").get_data(as_text=True)
 ach_calls = []
 import itertools as _it
 _ct_counter = _it.count()
@@ -806,8 +814,85 @@ assert ad_c.post(f"/invoices/{B6}/bank/{pid}", data={"_csrf": at_, "action": "cl
 # an email sent meanwhile doesn't ask for money either
 pv = get(f"/invoices/{B6}/email-preview")
 assert "on its way" in pv and "View and pay invoice" not in pv and "Pay by Interac" not in pv
+# --- Helcim's real bank lookup: wrapped, number codes ---
+def wrapped(tid, amount, auth, clearing):
+    return lambda url, headers=None, timeout=None: R(200, {"transaction": {"id": tid, "amount": amount, "statusAuth": auth,
+                                                                         "statusClearing": clearing, "dateCreated": A.now_iso()}})
+def confirm_wrapped(name, auth, clearing, amount=40, tid=None, look=None):
+    i = new_invoice(c, csrf(get("/")), name, price="40"); post(f"/invoices/{i}/status", {"action": "sent"}); tid = tid or next(_tid)
+    with mock.patch.object(A.requests, "post", init_ok2), mock.patch.object(A.requests, "get", look or wrapped(tid, amount, auth, clearing)):
+        ct = anon.post(f"/i/{row(i)['token']}/helcim/start", json={}).get_json()["checkoutToken"]
+        return i, tid, anon.post(f"/i/{row(i)['token']}/helcim/confirm", json={"checkoutToken": ct, "eventMessage": {"data": {"data": {"transactionId": tid, "bankToken": "bt"}}}})
+X1, x1, r = confirm_wrapped("Xia", 5, 0); assert r.get_json() == {"ok": True, "pending": True} and pend_status(X1) == ["pending"]
+X2, _, r = confirm_wrapped("Xan", 1, 0); assert r.get_json() == {"ok": True} and row(X2)["status"] == "paid"
+for auth, clearing in ((2, 0), (4, 0), (1, 4)):
+    i, _, r = confirm_wrapped("Xo", auth, clearing); assert r.status_code == 400 and row(i)["paid_cents"] == 0 and pend_status(i) == []
+for amount in (4000, 41.2, 39):                                                # not this checkout's amount: never recorded
+    i, _, r = confirm_wrapped("Xu", 1, 0, amount=amount); assert r.status_code == 400 and "pay again" in r.get_json()["error"] and row(i)["paid_cents"] == 0
+i, _, r = confirm_wrapped("Xe", 1, 0, look=wrapped(1, 40, 1, 0)); assert r.status_code == 400 and row(i)["paid_cents"] == 0   # another transaction
+X3, _, r = confirm_wrapped("Xy", 3, 0); assert pend_status(X3) == ["pending"]          # a code Helcim doesn't list: wait
+def hourly(i, *a):
+    with A.app.app_context(), mock.patch.object(A.requests, "get", wrapped(*a)):
+        A.x("UPDATE pending_bank SET created_at='2020-01-01 00:00:00', checked_at=NULL WHERE invoice_id=?", (i,))
+        A.x("UPDATE pending_bank SET checked_at=? WHERE invoice_id<>?", (A.now_iso(), i)); A.check_bank_payments()
+hourly(X1, x1, 40, 5, 0); assert pend_status(X1) == ["pending"]
+hourly(X1, x1, 40, 1, 0); assert pend_status(X1) == ["cleared"] and row(X1)["status"] == "paid"
+X4, x4, _ = confirm_wrapped("Xim", 5, 0); hourly(X4, x4, 40, 1, 4); assert pend_status(X4) == ["failed"] and row(X4)["paid_cents"] == 0
+
+# --- the card fee: charged, missing, too much, and overpaid at the same time ---
+def pay_card(name, charged, price="100", meanwhile=None, fee="1"):
+    with A.app.app_context(): A.save_settings({"helcim_fee": fee})
+    i = new_invoice(c, csrf(get("/")), name, price=price); post(f"/invoices/{i}/status", {"action": "sent"}); tid = next(_tid)
+    look = lambda url, headers=None, timeout=None: R(200, {"transactionId": tid, "amount": charged, "status": "APPROVED", "cardToken": "c"})
+    with mock.patch.object(A.requests, "post", init_ok2), mock.patch.object(A.requests, "get", look):
+        ct = anon.post(f"/i/{row(i)['token']}/helcim/start", json={}).get_json()["checkoutToken"]
+        if meanwhile: meanwhile(i)
+        r = anon.post(f"/i/{row(i)['token']}/helcim/confirm", json={"checkoutToken": ct, "eventMessage": {"data": {"transactionId": tid, "cardToken": "c"}}})
+    assert r.status_code == 200, r.data
+    with A.app.app_context(): note = A.q("SELECT note FROM payments WHERE helcim_transaction_id=?", (str(tid),), one=True)["note"]
+    return i, note, " | ".join(events(i))
 with A.app.app_context():
-    A.save_settings({"helcim_fee": "0"})
+    A.save_settings({"smtp_host": "smtp.example.com", "smtp_port": "465", "smtp_security": "ssl", "smtp_from": "team@flamewise.ca", "helcim_fee_problem": "", "helcim_fee_alert_at": "", "helcim_fee_ok_at": ""})
+assert "not seen yet" in get("/settings")
+class FeeSMTP:
+    msgs = []
+    def __init__(self, *a, **k): pass
+    def login(self, u, p): pass
+    def send_message(self, m): FeeSMTP.msgs.append(m)
+    def quit(self): pass
+with mock.patch.object(A.smtplib, "SMTP_SSL", FeeSMTP):
+    i, note, ev = pay_card("Fay", "103.00"); assert "incl. $3.00 convenience fee" in note and "check" not in ev and row(i)["status"] == "paid" and row(i)["paid_cents"] == 10000
+    assert "Last charged" in get("/settings") and not FeeSMTP.msgs
+    i, note, ev = pay_card("Fen", "105.00"); assert "incl. $5.00 convenience fee" in note and "check" not in ev       # Amex + international
+    i, note, ev = pay_card("Fia", "100.00"); assert "No convenience fee was charged" in note and "No convenience fee" in ev and row(i)["status"] == "paid"
+    assert "paid by card without the convenience fee" in get("/settings") and len(FeeSMTP.msgs) > 0
+    n_ = len(FeeSMTP.msgs); pay_card("Fin", "100.00"); assert len(FeeSMTP.msgs) == n_                                # once a day
+    i, note, ev = pay_card("Flo", "130.00"); assert "above the balance" in note and "may need a refund" in ev        # too much for a fee
+    pay_30 = lambda i: post(f"/invoices/{i}/payments", {"amount": "30", "method": "Cash", "paid_on": A.today().isoformat()})
+    i, note, ev = pay_card("Fox", "103.00", meanwhile=pay_30); assert "$33.00 above the balance" in note and "may need a refund" in ev and row(i)["paid_cents"] == 10000
+    def turn_off(i):
+        with A.app.app_context(): A.save_settings({"helcim_fee": "0"})
+    i, note, ev = pay_card("Fio", "103.00", meanwhile=turn_off); assert "incl. $3.00 convenience fee" in note and "check" not in ev   # the checkout had the fee
+    def before_update(i):
+        with A.app.app_context(): A.x("UPDATE helcim_sessions SET fee=NULL WHERE invoice_id=?", (i,))
+    i, note, ev = pay_card("Fro", "103.00", meanwhile=before_update); assert "incl. $3.00 convenience fee" in note and "check" not in ev
+    i, note, ev = pay_card("Fry", "100.00", fee="0"); assert not note and "fee" not in ev                             # fee off: nothing to report
+    with mock.patch.object(A, "_fee_problem", side_effect=RuntimeError("boom")):
+        i, note, ev = pay_card("Fym", "100.00"); assert row(i)["status"] == "paid"                                  # an alert problem never loses a payment
+# Check with Helcim
+def check(resp, **kw):
+    sent = []
+    def p_(url, json=None, headers=None, timeout=None): sent.append(json); return resp
+    with mock.patch.object(A.requests, "post", p_): post("/settings/check-fee", {})
+    return sent, get("/settings")
+with A.app.app_context(): A.save_settings({"helcim_fee": "1", "helcim_fee_problem": "Helcim refused the convenience fee, so ..."})
+sent, pg_ = check(R(200, {"checkoutToken": "x", "secretToken": "y"})); assert sent[0]["amount"] == 1.0 and sent[0]["hasConvenienceFee"] == 1 and "Helcim accepts" in pg_ and "so ..." not in pg_
+sent, pg_ = check(R(400, {"errors": "Convenience fee <b>off</b>"})); assert "refused a checkout" in pg_ and "&lt;b&gt;off" in pg_
+with A.app.app_context(): A.save_settings({"helcim_fee": "0"})
+sent, pg_ = check(R(200, {})); assert not sent and "turn on the convenience fee first" in pg_ and "Check with Helcim" not in pg_
+assert ad_c.post("/settings/check-fee", data={"_csrf": at_}).status_code == 403
+with A.app.app_context():
+    A.save_settings({"helcim_fee": "0", "smtp_host": "", "helcim_fee_problem": ""})
 os.environ.pop("HELCIM_API_TOKEN")
 print("FEE SAVER + BANK PAYMENT TESTS PASSED")
 
@@ -1185,7 +1270,7 @@ assert order == ["billing", "bank", "reminders", "backup"], order
 # upgrading a database from before this version
 import sqlite3 as _sq
 with A.app.app_context():
-    A.x("ALTER TABLE invoices DROP COLUMN reminders"); A.x("DROP TABLE reminders_sent"); A.x("DROP TABLE pending_bank")
+    A.x("ALTER TABLE invoices DROP COLUMN reminders"); A.x("ALTER TABLE helcim_sessions DROP COLUMN fee"); A.x("DROP TABLE reminders_sent"); A.x("DROP TABLE pending_bank")
     n_ = A.q("SELECT COUNT(*) n FROM invoices", one=True)["n"]
 A.bootstrap(); A.bootstrap()
 with A.app.app_context():

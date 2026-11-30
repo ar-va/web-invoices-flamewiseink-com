@@ -44,6 +44,10 @@ _Avoid_: Notification, nudge, dunning, chaser
 The Reminders set in Settings (off until an Admin turns them on). Every Invoice follows them, including Monthly billing Invoices, unless it has its own.
 _Avoid_: Reminder template, schedule
 
+**Convenience fee**:
+What Helcim adds when a Client pays an Invoice online by card. Helcim keeps it, so it's noted on the Payment and never counts toward the Balance. Bank payments and e-Transfers have none.
+_Avoid_: Surcharge, card fee, processing fee
+
 **Balance**:
 What the Client still owes on an Invoice: its total minus its Payments. Staff pages say Balance; Clients see it as "Amount due" on the pay page and in emails, and "Balance due" on the invoice document.
 _Avoid_: Outstanding

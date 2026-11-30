@@ -51,6 +51,15 @@ Secrets (passwords, Helcim token) live only in Portainer's environment variables
 4. In the app: Settings → Payments → paste into **Helcim API token** → Save settings. It shows **connected**.
 5. Test with a $1.00 invoice to yourself, then refund it in Helcim.
 
+## Charge the card fee to clients
+
+1. Helcim → All Tools → Settings → Payments: turn on **Online Fee Saver**. Under ACH Bank Payment Settings, set invoicing to **Credit Card and ACH Payment**.
+2. In the app: Settings → Payments → tick **Pass Helcim's convenience fee to the client** → Save settings.
+3. **Check with Helcim** at the bottom of Settings. Nothing is charged.
+4. After the first real card payment, compare it with Helcim: the payment on the invoice should say "incl. $… convenience fee".
+
+Checkout never opens without the fee. If Helcim refuses it, or a card payment arrives without it, the invoice's activity and Settings say so and Admins are emailed (at most once a day). Keep digital wallets off: Helcim doesn't charge the fee on them.
+
 ## Turn on email sending
 
 Settings → **Email sending** → fill in the server, port, security, username, password and "Send as" → Save settings → **Send test**.

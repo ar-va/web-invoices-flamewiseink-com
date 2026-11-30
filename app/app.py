@@ -258,6 +258,8 @@ def bootstrap():
                 "reminders TEXT"):
         if col.split()[0] not in cols:
             con.execute(f"ALTER TABLE invoices ADD COLUMN {col}")
+    if "fee" not in {r[1] for r in con.execute("PRAGMA table_info(helcim_sessions)")}:
+        con.execute("ALTER TABLE helcim_sessions ADD COLUMN fee INTEGER")      # NULL: opened before this was recorded
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_inv_period ON invoices(recurring_id, period_start) "
                 "WHERE recurring_id IS NOT NULL")
     _seed_once(con)
@@ -1362,31 +1364,59 @@ def helcim_start(token):
         "language": "en",
         "confirmationScreen": False,
     }
-    if settings()["helcim_fee"] == "1":
-        # Helcim Fee Saver: card pays the fee; the bank (ACH) option is the required no-fee choice
-        payload["hasConvenienceFee"] = 1
-        payload["paymentMethod"] = "cc-ach"
+    fee_on = settings()["helcim_fee"] == "1"
+    if fee_on:
+        payload.update(FEE_SAVER)
     unavailable = "Card payments are unavailable right now. Please use e-Transfer or try again later."
     # Errors use 400, not 502/504: Cloudflare replaces those with its own web page.
     try:
         r, body = _helcim_initialize(payload)
-        if r.status_code == 400 and payload.get("hasConvenienceFee") and "convenience fee" in str(body).lower():
-            # Helcim only allows the fee when bank (ACH) payments are also on. Take the card without it.
-            log.warning("Helcim refused the convenience fee (%s); opening checkout without it", str(body)[:200])
-            add_event(inv["id"], "Card checkout opened without the convenience fee: turn on Online Fee Saver and "
-                                 "ACH bank payments for invoicing in Helcim's settings")
-            payload.pop("hasConvenienceFee")
-            payload.pop("paymentMethod", None)
-            r, body = _helcim_initialize(payload)
     except Exception:  # noqa: BLE001
         log.exception("Helcim initialize failed")
+        return jsonify(error=unavailable), 400
+    if fee_on and _fee_refused(r, body):
+        # The card fee is on, so checkout never opens without it. The client is sent to e-Transfer instead.
+        log.error("Helcim refused the convenience fee: %s", str(body)[:200])
+        add_event(inv["id"], "Online checkout didn't open: Helcim refused the convenience fee. Turn on Online Fee Saver "
+                             "and ACH bank payments for invoicing in Helcim's settings")
+        _fee_problem("Helcim refused the convenience fee, so clients can't pay online. In Helcim, turn on Online Fee "
+                     "Saver, and set ACH invoicing to credit card and ACH.")
         return jsonify(error=unavailable), 400
     if r.status_code >= 300 or "checkoutToken" not in body:
         log.error("Helcim initialize HTTP %s: %s", r.status_code, str(body)[:500])
         return jsonify(error=unavailable), 400
-    x("INSERT INTO helcim_sessions(invoice_id,checkout_token,secret_token,amount_cents,created_at) VALUES(?,?,?,?,?)",
-      (inv["id"], body["checkoutToken"], body["secretToken"], due, now_iso()))
+    x("INSERT INTO helcim_sessions(invoice_id,checkout_token,secret_token,amount_cents,created_at,fee) "
+      "VALUES(?,?,?,?,?,?)", (inv["id"], body["checkoutToken"], body["secretToken"], due, now_iso(), int(fee_on)))
     return jsonify(checkoutToken=body["checkoutToken"])
+
+
+# Helcim Fee Saver: cards pay the convenience fee; the bank (ACH) option is the required no-fee choice.
+# Digital wallets skip the fee, and stay off because we never turn them on.
+FEE_SAVER = {"hasConvenienceFee": 1, "paymentMethod": "cc-ach"}
+
+
+def _fee_refused(r, body):
+    return 400 <= r.status_code < 500 and "fee" in str(body).lower()
+
+
+def _fee_problem(text):
+    """Show a card fee problem in Settings and email the admins, at most once a day."""
+    last = settings().get("helcim_fee_alert_at", "")
+    day_ago = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    save_settings({"helcim_fee_problem": text, "helcim_fee_problem_at": now_iso()})
+    if not smtp_ready() or day_ago < last <= now_iso():
+        return
+    save_settings({"helcim_fee_alert_at": now_iso()})
+    email_admins(f"Card fee problem: {settings()['business_name']} invoices",
+                 f"{text}\n\nDetails: {BASE_URL or ''}/settings#payments")
+
+
+def email_admins(subject, body):
+    for r in q("SELECT email FROM users WHERE role='admin' AND active=1"):
+        try:
+            send_email(r["email"], subject, body)
+        except Exception:  # noqa: BLE001
+            log.exception("Email to %s failed: %s", r["email"], subject)
 
 
 def _helcim_initialize(payload):
@@ -1437,6 +1467,24 @@ def _hash_ok(txn, given_hash, secret):
     return False
 
 
+# devdocs.helcim.com/docs/ach-payments. Codes it doesn't list are left alone, so the payment stays on its way.
+ACH_AUTH = {"1": "APPROVED", "2": "DECLINED", "4": "CANCELLED", "5": "PENDING"}
+ACH_CLEARING = {"0": "OPENED", "1": "CLEARED", "4": "REJECTED"}
+
+
+def _ach_transaction(j, tid):
+    """A bank (ACH) lookup in the shape HelcimPay.js uses: not wrapped, and words instead of number codes."""
+    t = dict(j["transaction"]) if isinstance(j.get("transaction"), dict) else dict(j)
+    found = t.get("transactionId", t.get("id"))
+    if found is not None and str(found) != str(tid):
+        log.error("Helcim returned bank transaction %s for %s", found, tid)
+        return None
+    for key, words in (("statusAuth", ACH_AUTH), ("statusClearing", ACH_CLEARING)):
+        if t.get(key) is not None:
+            t[key] = words.get(str(t[key]), str(t[key]).upper())
+    return t
+
+
 def helcim_get_transaction(tid, ach=False):
     try:
         path = "ach/transactions" if ach else "card-transactions"
@@ -1445,7 +1493,9 @@ def helcim_get_transaction(tid, ach=False):
             j = r.json()
             if isinstance(j, list):
                 j = j[0] if j else None
-            return j if isinstance(j, dict) else None
+            if not isinstance(j, dict):
+                return None
+            return _ach_transaction(j, tid) if ach else j
         log.warning("Helcim lookup %s -> HTTP %s %s", tid, r.status_code, r.text[:300])
     except Exception:  # noqa: BLE001
         log.exception("Helcim transaction lookup failed")
@@ -1496,14 +1546,18 @@ def helcim_confirm(token):
         add_event(inv["id"], f"Card payment claim rejected (Helcim #{tid}): {mismatch} - check Helcim")
         return jsonify(error=fail_msg), 400
 
-    fee_on = settings()["helcim_fee"] == "1"
-    out = L.after_card_payment(state(inv), charged, fee_expected=fee_on)
+    had_fee = settings()["helcim_fee"] == "1" if sess["fee"] is None else bool(sess["fee"])
+    fee = charged - sess["amount_cents"] if had_fee else 0
+    out = L.after_card_payment(state(inv), charged, fee_expected=bool(fee) and
+                               fee <= sess["amount_cents"] * MOST_FEE and charged - fee <= L.balance(state(inv)))
     notes = []
-    if out.extra_cents:
-        if fee_on and not out.needs_review:
-            notes.append(f"Card charged {money(charged)} incl. {money(out.extra_cents)} convenience fee")
-        else:
-            notes.append(f"Card charged {money(charged)}: {money(out.extra_cents)} above the balance")
+    if fee and not out.needs_review:
+        notes.append(f"Card charged {money(charged)} incl. {money(fee)} convenience fee")
+    elif out.extra_cents:
+        notes.append(f"Card charged {money(charged)}: {money(out.extra_cents)} above the balance")
+    no_fee = had_fee and not fee
+    if no_fee:
+        notes.append("No convenience fee was charged: check Helcim")
     if not api_txn:
         notes.append("verified by hash only")
     event = f"Client paid {money(out.applied_cents)} by card (Helcim #{tid})"
@@ -1520,9 +1574,22 @@ def helcim_confirm(token):
                          tid, "; ".join(notes), now_iso()))
             con.execute("UPDATE helcim_sessions SET used=1 WHERE id=?", (sess["id"],))
             set_status(con, inv, out.status, event, paid_delta=out.applied_cents)
+            if no_fee:
+                add_event(inv["id"], f"No convenience fee was charged on Helcim #{tid} - check Helcim", con)
     except sqlite3.IntegrityError:
         return jsonify(ok=True)
+    try:                                        # the payment is saved: nothing here may fail it
+        if no_fee:
+            _fee_problem(f"Invoice {inv['number']} was paid by card without the convenience fee (Helcim #{tid}). "
+                         "Check that Online Fee Saver is on in Helcim.")
+        elif fee:
+            save_settings({"helcim_fee_problem": "", "helcim_fee_ok_at": now_iso()})
+    except Exception:  # noqa: BLE001
+        log.exception("Card fee check failed")
     return jsonify(ok=True)
+
+
+MOST_FEE = 0.06                     # Helcim's highest online fee is 5% (3% + Amex 0.5% + international 1.5%)
 
 
 BANK_FAILED = ("DECLINED", "FAILED", "RETURNED", "REJECTED", "CANCELLED", "CANCELED", "VOID", "VOIDED", "REFUNDED")
@@ -1543,6 +1610,8 @@ def _record_bank_payment(inv, sess, tid, source, charged, verified):
         add_event(inv["id"], f"Bank payment (Helcim #{tid}) was not approved (status {auth or clearing or 'unknown'})")
         return jsonify(error="The bank payment was not approved."), 400
     mismatch = _txn_mismatch(source, charged, sess)
+    if not mismatch and charged != sess["amount_cents"]:        # bank payments have no fee
+        mismatch = f"{money(charged)}, checkout was for {money(sess['amount_cents'])}"
     if mismatch:
         add_event(inv["id"], f"Bank payment claim rejected (Helcim #{tid}): {mismatch} - check Helcim")
         return jsonify(error="We couldn't confirm the bank payment automatically. Please don't pay again. "
@@ -2412,9 +2481,37 @@ def _settings_context(s_):
                 helcim_source="portainer" if os.environ.get("HELCIM_API_TOKEN", "").strip() else "app",
                 helcim_saved=bool(secret("helcim_token")), smtp_source=smtp_config()["source"],
                 smtp_password_saved=bool(secret("smtp_password")), backup=backup_status(),
+                fee_problem=s_.get("helcim_fee_problem", "") if s_["helcim_fee"] == "1" else "",
+                fee_problem_at=s_.get("helcim_fee_problem_at", ""), fee_ok_at=s_.get("helcim_fee_ok_at", ""),
                 rem_rows=R.load(s_["reminders_default"]) or (),
                 rem_following=q("SELECT COUNT(*) AS n FROM invoices WHERE status IN (?,?) AND reminders IS NULL",
                                 L.OPEN_STATUSES, one=True)["n"])
+
+
+@app.post("/settings/check-fee")
+@login_required("admin")
+def settings_check_fee():
+    """Ask Helcim for a $1 checkout with the fee. Nothing is charged: it's never opened and expires in an hour."""
+    back = redirect(url_for("settings_page") + "#payments")
+    if not helcim_token() or settings()["helcim_fee"] != "1":
+        flash("Save the Helcim token and turn on the convenience fee first.", "error")
+        return back
+    try:
+        r, body = _helcim_initialize({"paymentType": "purchase", "amount": 1.0, "currency": settings()["currency"] or "CAD",
+                                      "language": "en", **FEE_SAVER})
+    except Exception:  # noqa: BLE001
+        log.exception("Helcim fee check failed")
+        flash("Couldn't reach Helcim. Try again in a minute.", "error")
+        return back
+    if r.status_code < 300 and "checkoutToken" in body:
+        if "refused" in settings().get("helcim_fee_problem", ""):
+            save_settings({"helcim_fee_problem": ""})
+        flash("Helcim accepts checkouts with the convenience fee. The first real card payment confirms it's charged.", "ok")
+    else:
+        log.error("Helcim fee check HTTP %s: %s", r.status_code, str(body)[:300])
+        problem = str(body.get("errors", body) if isinstance(body, dict) else body)[:200]
+        flash(f"Helcim refused a checkout with the convenience fee ({r.status_code}): {problem}", "error")
+    return back
 
 
 @app.post("/settings/test-email")

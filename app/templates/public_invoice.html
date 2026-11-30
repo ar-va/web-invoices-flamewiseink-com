@@ -35,7 +35,7 @@
     {% if helcim_ready() %}
     <div class="pay-option">
       <h2>{{ 'Card or bank payment' if s.helcim_fee == '1' else 'Credit or debit card' }}</h2>
-      <p class="small muted">Secure checkout by Helcim.{% if s.helcim_fee == '1' %} Paying by credit card adds a convenience fee, shown before you pay. Bank payment and e-Transfer have no fee.{% endif %}</p>
+      <p class="small muted">Secure checkout by Helcim.{% if s.helcim_fee == '1' %} Paying by credit card, or a debit card with a Visa or Mastercard logo, adds a convenience fee, shown before you pay. Bank payment{% if s.etransfer_enabled == '1' %} and e-Transfer have{% else %} has{% endif %} no fee.{% endif %}</p>
       <button class="btn full" id="pay-card"
         data-start="{{ url_for('helcim_start', token=inv.token) }}"
         data-confirm="{{ url_for('helcim_confirm', token=inv.token) }}">Pay {{ balance|money }} {{ 'online' if s.helcim_fee == '1' else 'by card' }}</button>

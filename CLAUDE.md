@@ -53,6 +53,7 @@ Only changes under `app/`, `tests/` or the workflow trigger a build. Roll back b
 - `app/backup.py` – nightly encrypted backups to R2, schedule rules, restore command (no Flask; tests in `tests/test_backup.py`). `BACKUP_…` values come only from Portainer, never the database. Keep old backups readable: never change the `FWBK1` format, add a new one.
 - `app/reminders.py` – which Reminders an invoice gets and when (pure; tests in `tests/test_reminders.py`). `invoices.reminders` is NULL when it follows Settings, otherwise its own list (empty = none). `run_reminders()` in `app.py` claims each one in `reminders_sent` before emailing, so it can't go out twice.
 - Bank payments on their way are in `pending_bank` (`app.py`): check `bank_pending()` before asking a client for money.
+- Card fee: `FEE_SAVER` in `app.py`. When `helcim_fee` is on, checkout must never open without it. `helcim_sessions.fee` says whether a checkout had it. Helcim's bank lookups are wrapped and use number codes: go through `helcim_get_transaction(ach=True)`.
 - `app/colors.py` – darkens the accent colour where it carries small text (pure). Use `--accent` for lines and large titles, `--accent-strong` for buttons, links and small text.
 - `app/gunicorn.conf.py` – starts the scheduler: monthly billing, bank payment checks, Reminders, backups (in that order, every 10 minutes, one process via a file lock).
 - `app/templates/` – pages; `_doc.html` is the printable invoice; `email_invoice.html/.txt` are the client emails.
