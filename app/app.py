@@ -255,7 +255,9 @@ def bootstrap():
     con.executescript(SCHEMA)
     cols = {r[1] for r in con.execute("PRAGMA table_info(invoices)")}
     for col in ("etransfer_email TEXT", "client_id INTEGER", "recurring_id INTEGER", "period_start TEXT",
-                "reminders TEXT"):
+                "reminders TEXT", "ship INTEGER NOT NULL DEFAULT 0", "ship_method TEXT",
+                "ship_cents INTEGER NOT NULL DEFAULT 0", "ship_taxable INTEGER NOT NULL DEFAULT 1", "ship_to TEXT",
+                "ship_tracking TEXT"):
         if col.split()[0] not in cols:
             con.execute(f"ALTER TABLE invoices ADD COLUMN {col}")
     if "fee" not in {r[1] for r in con.execute("PRAGMA table_info(helcim_sessions)")}:
@@ -437,15 +439,35 @@ def localtime(s):
         return s
 
 
-def compute_totals(items, tax_rate, discount_cents):
+def compute_totals(items, tax_rate, discount_cents, ship_cents=0, ship_taxable=True):
+    """The discount is on the line items only, never on shipping."""
     subtotal = sum(i["amount_cents"] for i in items)
     taxable = sum(i["amount_cents"] for i in items if i["taxable"])
     disc = max(0, min(discount_cents, subtotal))
     taxable_after = Decimal(taxable)
     if subtotal and disc:
         taxable_after -= Decimal(disc) * Decimal(taxable) / Decimal(subtotal)
+    if ship_taxable:
+        taxable_after += ship_cents
     tax = int((taxable_after * Decimal(str(tax_rate)) / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-    return {"subtotal": subtotal, "discount": disc, "tax": tax, "total": subtotal - disc + tax}
+    return {"subtotal": subtotal, "discount": disc, "tax": tax, "total": subtotal - disc + ship_cents + tax}
+
+
+SHIP_FIELDS = ("ship", "ship_method", "ship_cents", "ship_taxable", "ship_to", "ship_tracking")
+NO_SHIPPING = {"ship": 0, "ship_method": "", "ship_cents": 0, "ship_taxable": 1, "ship_to": "", "ship_tracking": ""}
+
+
+def shipping_of(data):
+    """The shipping part of an invoice (row or form data), with every field filled in."""
+    keys = data.keys()
+    return {k: (data[k] if k in keys and data[k] is not None else NO_SHIPPING[k]) for k in SHIP_FIELDS}
+
+
+def invoice_totals(items, data):
+    """Totals of an invoice, shipping included."""
+    s_ = shipping_of(data)
+    return compute_totals(items, data["tax_rate"], data["discount_cents"], s_["ship_cents"] if s_["ship"] else 0,
+                          bool(s_["ship_taxable"]))
 
 
 def today():
@@ -767,7 +789,30 @@ def parse_invoice_form(form):
     errors += item_errors
     data["save_client"] = form.get("save_client") == "1"
     data["reminders_given"], data["reminders"], rem_errors = parse_reminders(form)
-    return data, items, errors + rem_errors
+    data["ship_given"], shipping, ship_errors = parse_shipping(form)
+    data.update(shipping)
+    return data, items, errors + rem_errors + ship_errors
+
+
+def parse_shipping(form):
+    """The Shipping section of the invoice form -> (was it there, fields, errors)."""
+    if not form.get("ship_form"):
+        return False, {}, []
+    if form.get("ship") != "1":
+        return True, dict(NO_SHIPPING, ship_cost=""), []
+    errors, raw = [], form.get("ship_cost", "").strip()
+    out = {"ship": 1, "ship_method": form.get("ship_method", "").strip()[:80], "ship_cost": raw, "ship_cents": 0,
+           "ship_taxable": 1 if form.get("ship_taxable") else 0,
+           "ship_to": form.get("ship_to", "").replace("\r\n", "\n").strip()[:500],
+           "ship_tracking": form.get("ship_tracking", "").strip()[:100]}
+    try:
+        out["ship_cents"] = to_cents(raw)
+        if out["ship_cents"] < 0:
+            raise ValueError("can't be less than $0")
+    except ValueError as e:
+        errors.append(f"Shipping cost: {e}")
+        out["ship_cents"] = 0
+    return True, out, errors
 
 
 def parse_reminders(form):
@@ -887,13 +932,15 @@ def invoice_edit(iid):
         data, items, errors = parse_invoice_form(request.form)
         if not data["reminders_given"]:
             data["reminders"] = inv["reminders"]
+        if not data["ship_given"]:
+            data.update(shipping_of(inv))
         if data["number"] and data["number"] != inv["number"]:
             if q("SELECT 1 FROM invoices WHERE number=? AND id<>?", (data["number"], iid), one=True):
                 errors.append(f"Invoice number {data['number']} is already used.")
         new_status = inv["status"]
         if not errors:
             try:
-                total = compute_totals(items, data["tax_rate"], data["discount_cents"])["total"]
+                total = invoice_totals(items, data)["total"]
                 new_status = L.after_edit(state(inv), total)
             except L.LifecycleError as e:
                 errors.append(str(e))
@@ -909,6 +956,7 @@ def invoice_edit(iid):
               "taxable": bool(r["taxable"])} for r in q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (iid,))]
     data = dict(inv)
     data["discount"] = plain_money(inv["discount_cents"]) if inv["discount_cents"] else ""
+    data["ship_cost"] = plain_money(inv["ship_cents"]) if inv["ship_cents"] else ""
     return render_template("invoice_form.html", **_form_context(data, items, False))
 
 
@@ -940,7 +988,7 @@ def _client_id_for(con, data, user_id):
 
 def _insert_invoice(con, data, items, owner_id, status, created_event, recurring_id=None, period_start=None):
     """Insert a new invoice and its line items inside the caller's transaction."""
-    totals = compute_totals(items, data["tax_rate"], data["discount_cents"])
+    totals = invoice_totals(items, data)
     ts = now_iso()
     sent_at = ts if status in (L.SENT, L.PARTIAL, L.PAID) else None
     cur = con.execute(
@@ -954,11 +1002,18 @@ def _insert_invoice(con, data, items, owner_id, status, created_event, recurring
          totals["tax"], totals["total"], data.get("etransfer_email") or None, owner_id, ts, ts, sent_at,
          ts if status == L.PAID else None, recurring_id, period_start, data.get("reminders")))
     iid = cur.lastrowid
+    _save_shipping(con, iid, data)
     _insert_items(con, "items", "invoice_id", iid, items, with_amount=True)
     add_event(iid, created_event, con)
     if status == L.PAID:
         add_event(iid, "Paid in full", con)
     return iid
+
+
+def _save_shipping(con, iid, data):
+    s_ = shipping_of(data)
+    con.execute("UPDATE invoices SET " + ",".join(f"{k}=?" for k in SHIP_FIELDS) + " WHERE id=?",
+                [s_[k] for k in SHIP_FIELDS] + [iid])
 
 
 def _insert_items(con, table, key, owner_id, items, with_amount):
@@ -972,7 +1027,7 @@ def _insert_items(con, table, key, owner_id, items, with_amount):
 
 def save_invoice(iid, data, items, old=None, new_status=L.DRAFT):
     """Create (iid=None) or update an invoice and its line items in one transaction."""
-    totals = compute_totals(items, data["tax_rate"], data["discount_cents"])
+    totals = invoice_totals(items, data)
     con = db()
     ts = now_iso()
     user = current_user()
@@ -990,11 +1045,14 @@ def save_invoice(iid, data, items, old=None, new_status=L.DRAFT):
                  data["client_id"], data["issue_date"], data["due_date"], data["tax_name"], data["tax_rate"],
                  totals["discount"], data["notes"], data["terms"], totals["subtotal"], totals["tax"], totals["total"],
                  data.get("etransfer_email") or None, data.get("reminders"), ts, iid))
+            _save_shipping(con, iid, data)
             con.execute("DELETE FROM items WHERE invoice_id=?", (iid,))
             _insert_items(con, "items", "invoice_id", iid, items, with_amount=True)
             change = (f" (total {money(old['total_cents'])} → {money(totals['total'])})"
                       if old["total_cents"] != totals["total"] else "")
             add_event(iid, f"Edited by {user['name']}{change}", con)
+            if data.get("ship_tracking") and data["ship_tracking"] != (old["ship_tracking"] or ""):
+                add_event(iid, f"Tracking number set to {data['ship_tracking']}", con)
             if old["reminders"] != data.get("reminders"):
                 own = R.load(data.get("reminders"))
                 add_event(iid, "Reminders changed to " + ("the default" if own is None else R.describe(own)), con)
@@ -1167,6 +1225,7 @@ def invoice_duplicate(iid):
     data.update(issue_date=day.isoformat(),
                 due_date=(day + timedelta(days=int(s["default_due_days"] or 0))).isoformat(),
                 discount_cents=inv["discount_cents"], number="", save_client=False)
+    data.update(shipping_of(inv), ship_tracking="")         # a new parcel gets its own tracking number
     items = [{"description": r["description"], "qty": r["qty"], "unit_cents": r["unit_cents"],
               "taxable": bool(r["taxable"]), "amount_cents": r["amount_cents"]}
              for r in q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (iid,))]
@@ -2606,13 +2665,13 @@ def export_csv():
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(["Number", "Status", "Client", "Client email", "Issue date", "Due date", "Subtotal", "Discount",
-                "Tax name", "Tax", "Total", "Paid", "Balance", "Created by"])
+                "Tax name", "Tax", "Total", "Paid", "Balance", "Created by", "Shipping"])
     for r in q("""SELECT i.*, u.name AS artist_name FROM invoices i LEFT JOIN users u ON u.id=i.created_by
                   ORDER BY i.id"""):
         w.writerow([r["number"], r["status"], r["client_name"], r["client_email"], r["issue_date"], r["due_date"],
                     plain_money(r["subtotal_cents"]), plain_money(r["discount_cents"]), r["tax_name"],
                     plain_money(r["tax_cents"]), plain_money(r["total_cents"]), plain_money(r["paid_cents"]),
-                    plain_money(r["total_cents"] - r["paid_cents"]), r["artist_name"]])
+                    plain_money(r["total_cents"] - r["paid_cents"]), r["artist_name"], plain_money(r["ship_cents"])])
     return Response(out.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": f"attachment; filename=invoices-{today()}.csv"})
 

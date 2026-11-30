@@ -25,6 +25,8 @@
     </div>
   </header>
 
+  {% set ship_to = (inv.ship_to or ('' if 'pickup' in (inv.ship_method or '')|lower else inv.client_address)) if inv.ship else '' %}
+  <div class="doc-to">
   <section class="bill-to">
     <div class="label">Bill to</div>
     <div class="biz-name">{{ inv.client_name }}</div>
@@ -32,6 +34,15 @@
     {% if inv.client_email %}<div>{{ inv.client_email }}</div>{% endif %}
     {% if inv.client_phone %}<div>{{ inv.client_phone }}</div>{% endif %}
   </section>
+  {% if inv.ship and (ship_to or inv.ship_method or inv.ship_tracking) %}
+  <section class="bill-to">
+    <div class="label">Shipping</div>
+    {% if ship_to %}<div class="pre">{{ ship_to }}</div>{% endif %}
+    {% if inv.ship_method %}<div>{{ inv.ship_method }}</div>{% endif %}
+    {% if inv.ship_tracking %}<div>Tracking: {{ inv.ship_tracking }}</div>{% endif %}
+  </section>
+  {% endif %}
+  </div>
 
   <table class="lines">
     <thead><tr><th>Description</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th></tr></thead>
@@ -46,6 +57,7 @@
   <div class="doc-totals">
     <div><span>Subtotal</span><span>{{ inv.subtotal_cents|money }}</span></div>
     {% if inv.discount_cents %}<div><span>Discount</span><span>-{{ inv.discount_cents|money }}</span></div>{% endif %}
+    {% if inv.ship %}<div><span>Shipping{% if not inv.ship_taxable and inv.tax_cents %} <span class="muted small">(no {{ inv.tax_name or 'tax' }})</span>{% endif %}</span><span>{{ inv.ship_cents|money }}</span></div>{% endif %}
     {% if inv.tax_cents or inv.tax_rate|float > 0 %}<div><span>{{ inv.tax_name or 'Tax' }} ({{ inv.tax_rate|qty }}%)</span><span>{{ inv.tax_cents|money }}</span></div>{% endif %}
     <div class="grand"><span>Total {{ s.currency }}</span><span>{{ inv.total_cents|money }}</span></div>
     {% for p in payments %}<div class="muted"><span>Paid {{ p.paid_on|datefmt }} · {{ p.method }}</span><span>-{{ p.amount_cents|money }}</span></div>{% endfor %}

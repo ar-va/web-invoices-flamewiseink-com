@@ -32,9 +32,12 @@
   </table>
   <button type="button" class="btn ghost" id="add-item">+ Add custom line</button>
 
+  {% if show_shipping %}{% include "_shipping_editor.html" %}{% endif %}
+
   <div class="totals-edit">
     <div><span>Subtotal</span><span id="t-sub">$0.00</span></div>
     <div><span>Discount $</span><input name="discount" value="{{ editor_discount or '' }}" inputmode="decimal" placeholder="0.00" id="discount"></div>
+    {% if show_shipping %}<div id="t-ship-row" {% if not inv.ship %}hidden{% endif %}><span>Shipping</span><span id="t-ship">$0.00</span></div>{% endif %}
     <div><span id="t-tax-label">Tax</span><span id="t-tax">$0.00</span></div>
     <div class="grand"><span>Total</span><span id="t-total">$0.00</span></div>
   </div>

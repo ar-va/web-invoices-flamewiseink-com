@@ -13,7 +13,8 @@ Self-hosted invoice generator for the Ugreen NAS. Runs as one small container (~
 - e-Transfer email dropdown (default + other emails from Settings)
 - Monthly billing: an invoice per billing period (e.g. 15th to 14th), created, marked sent and emailed automatically on the first day
 - Reminders: emailed before, on and after the due date until it's paid. Set the default in Settings, change or remove them on any invoice
-- CSV export for bookkeeping
+- Shipping: add method, cost, address and tracking number to any invoice
+- CSV export for bookkeeping (Shipping is the last column)
 - Encrypted nightly backups to Cloudflare R2 (optional)
 
 ## How updates work

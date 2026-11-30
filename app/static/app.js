@@ -65,12 +65,18 @@ function initInvoiceForm() {
     });
     const disc = Math.min(Math.max(0, Math.round(num(document.getElementById('discount').value) * 100)), sub);
     const rate = num(document.getElementById('tax_rate').value);
-    const taxableAfter = sub ? taxable - disc * taxable / sub : 0;
+    const shipOn = document.getElementById('ship');            // not on the monthly billing form
+    const ship = shipOn && shipOn.checked ? Math.max(0, Math.round(num(document.getElementById('ship_cost').value) * 100)) : 0;
+    const taxableAfter = (sub ? taxable - disc * taxable / sub : 0) + (ship && document.getElementById('ship_taxable').checked ? ship : 0);
     const tax = Math.round(taxableAfter * rate / 100);
     document.getElementById('t-sub').textContent = fmtMoney(sub);
     document.getElementById('t-tax').textContent = fmtMoney(tax);
     document.getElementById('t-tax-label').textContent = (document.getElementById('tax_name').value || 'Tax') + ' (' + rate + '%)';
-    document.getElementById('t-total').textContent = fmtMoney(sub - disc + tax);
+    if (shipOn) {
+      document.querySelector('.ship-fields').hidden = document.getElementById('t-ship-row').hidden = !shipOn.checked;
+      document.getElementById('t-ship').textContent = fmtMoney(ship);
+    }
+    document.getElementById('t-total').textContent = fmtMoney(sub - disc + ship + tax);
   }
 
   tbody.querySelectorAll('.item-row').forEach(wireRow);
@@ -82,6 +88,7 @@ function initInvoiceForm() {
     saved.value = '';
   });
   ['discount', 'tax_rate', 'tax_name'].forEach(id => document.getElementById(id).addEventListener('input', recalc));
+  ['ship', 'ship_cost', 'ship_taxable'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', recalc); });
 
   const name = document.getElementById('client_name');
   if (name) initClientPicker(name, clients);

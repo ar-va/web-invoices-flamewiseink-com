@@ -154,6 +154,11 @@ tr.inactive { opacity: .55; }
 .totals-edit input { width: 120px; margin: 0; text-align: right; }
 .totals-edit .grand { border-top: 2px solid var(--ink); font-weight: 700; font-size: 1.1rem; margin-top: .3rem; padding-top: .5rem; }
 
+/* shipping section */
+.ship-editor { border-top: 1px solid var(--line); margin: 1rem 0; padding-top: 1rem; }
+.ship-fields { margin-top: .5rem; }
+.doc-to { display: flex; gap: 3rem; flex-wrap: wrap; }
+
 /* reminders editor */
 .rem-row { display: flex; gap: .5rem; align-items: center; margin-bottom: .5rem; max-width: 460px; }
 .rem-row input { width: 70px; margin: 0; flex-shrink: 0; }

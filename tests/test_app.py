@@ -1277,3 +1277,71 @@ with A.app.app_context():
     assert A.q("SELECT COUNT(*) n FROM invoices WHERE reminders IS NULL", one=True)["n"] == n_
 get(f"/invoices/{Q4}"); get("/settings"); get("/")
 print("REMINDER TESTS PASSED")
+
+# --- shipping: totals, tax, discount, edits, client page, print, email, CSV ---
+TOK = csrf(get("/"))
+def ship_invoice(code=302, items=(("Aftercare kit", "2", "20.00", "1"),), **form):
+    data = {"client_name": "Shea", "client_email": "shea@x.ca", "client_address": "1 King St\nToronto", "issue_date": DAY.isoformat(),
+            "due_date": (DAY + _dt.timedelta(days=14)).isoformat(), "tax_name": "HST", "tax_rate": "13",
+            "item_desc": [i[0] for i in items], "item_qty": [i[1] for i in items], "item_price": [i[2] for i in items],
+            "item_taxable": [i[3] for i in items], "ship_form": "1"}
+    data.update(form); r_ = post("/invoices/new", data, code=code)
+    return int(r_.headers["Location"].split("/")[-1]) if code == 302 else r_.get_data(as_text=True)
+def money_of(i):
+    r_ = row(i); return r_["subtotal_cents"], r_["discount_cents"], r_["ship_cents"], r_["tax_cents"], r_["total_cents"]
+on = {"ship": "1", "ship_cost": "15", "ship_taxable": "on", "ship_method": "Canada Post Expedited"}
+S1 = ship_invoice(**on); assert money_of(S1) == (4000, 0, 1500, 715, 6215)                       # 13% of 55.00
+S2 = ship_invoice(**dict(on, ship_taxable="")); assert money_of(S2) == (4000, 0, 1500, 520, 6020)  # 13% of 40.00
+S3 = ship_invoice(**dict(on, discount="10")); assert money_of(S3) == (4000, 1000, 1500, 585, 5085)  # the discount is on items only
+S4 = ship_invoice(**dict(on, discount="999")); assert money_of(S4) == (4000, 4000, 1500, 195, 1695)
+S5 = ship_invoice(items=(("Gift card", "1", "50", "0"),), **on); assert money_of(S5) == (5000, 0, 1500, 195, 6695)
+S6 = ship_invoice(**dict(on, ship="")); assert money_of(S6) == (4000, 0, 0, 520, 4520) and row(S6)["ship"] == 0   # unticked: ignored
+S7 = ship_invoice(ship="1", ship_cost="", ship_taxable="on"); assert money_of(S7) == (4000, 0, 0, 520, 4520) and row(S7)["ship"] == 1   # $0 shipping
+plain_ = ship_invoice(ship_form=""); assert row(plain_)["ship"] == 0 and money_of(plain_)[4] == 4520
+for bad in ("-5", "abc"):
+    h_ = ship_invoice(code=400, **dict(on, ship_cost=bad)); assert "Shipping cost" in h_ and f'value="{bad}"' in h_ and "Canada Post Expedited" in h_
+# the client sees it everywhere, escaped, with their own address unless another was given
+post(f"/invoices/{S1}/status", {"action": "sent"}); stok = row(S1)["token"]; ph = anon.get(f"/i/{stok}").get_data(as_text=True)
+assert "$62.15" in ph and "Shipping" in ph and "Canada Post Expedited" in ph and ph.count("1 King St") == 2 and "Tracking" not in ph
+S9 = ship_invoice(**dict(on, ship_method="Studio pickup")); assert get(f"/invoices/{S9}").split('class="paper"')[1].count("1 King St") == 1
+pv = get(f"/invoices/{S1}/email-preview"); assert "Shipping (Canada Post Expedited)" in pv and "$15.00" in pv and "$62.15" in pv
+with A.app.test_request_context(base_url="https://x.ca"):
+    plain_txt = A.invoice_email_parts(A.q("SELECT * FROM invoices WHERE id=?", (S1,), one=True))[1]
+assert "Shipping (Canada Post Expedited): $15.00\nHST (13%): $7.15\nTotal: $62.15" in plain_txt, plain_txt
+S8 = ship_invoice(**dict(on, ship_to="<b>9 Queen</b>\nOttawa", ship_method="<i>x</i>", ship_tracking="<u>1Z</u>")); vw = get(f"/invoices/{S8}")
+assert "&lt;b&gt;9 Queen" in vw and "&lt;i&gt;x" in vw and "Tracking: &lt;u&gt;1Z" in vw and "<b>9 Queen" not in vw
+assert "(no HST)" in get(f"/invoices/{S2}").split("doc-totals")[1] and "(no HST)" not in get(f"/invoices/{S1}").split("doc-totals")[1]
+doc_ = get(f"/invoices/{plain_}").split('class="paper"')[1]; assert "Shipping" not in doc_
+# edit: change, add tracking, keep when the form has no Shipping section, remove; never below what was received
+def sedit(i, code=302, **form):
+    r_ = row(i); data = {"client_name": "Shea", "client_email": "shea@x.ca", "issue_date": r_["issue_date"], "due_date": r_["due_date"], "tax_name": "HST",
+        "tax_rate": "13", "item_desc": ["Aftercare kit"], "item_qty": ["2"], "item_price": ["20"], "item_taxable": ["1"], "ship_form": "1"}
+    data.update(form); return post(f"/invoices/{i}/edit", data, code=code).get_data(as_text=True)
+eh = get(f"/invoices/{S1}/edit"); assert 'value="15.00"' in eh and "Canada Post Expedited" in eh and re.search(r'id="ship" checked', eh)
+sedit(S1, **dict(on, ship_tracking="7023210039414604")); assert "Tracking: 7023210039414604" in anon.get(f"/i/{stok}").get_data(as_text=True)
+assert any("Tracking number set to 7023210039414604" in e for e in events(S1)) and money_of(S1) == (4000, 0, 1500, 715, 6215)
+sedit(S1, ship_form=""); assert money_of(S1) == (4000, 0, 1500, 715, 6215) and row(S1)["ship_tracking"] == "7023210039414604"
+post(f"/invoices/{S1}/payments", {"amount": "62.15", "method": "e-Transfer", "paid_on": DAY.isoformat()}); assert row(S1)["status"] == "paid"
+assert "already received" in sedit(S1, code=400, ship="") and money_of(S1)[4] == 6215
+sedit(S1, **dict(on, ship_cost="20")); assert row(S1)["status"] == "partial" and money_of(S1) == (4000, 0, 2000, 780, 6780)
+sedit(S3, ship=""); assert row(S3)["ship"] == 0 and row(S3)["ship_method"] == "" and money_of(S3) == (4000, 0, 0, 520, 4520)
+# Duplicate copies it without the tracking number; monthly billing has none
+dup = int(post(f"/invoices/{S8}/duplicate", {}).headers["Location"].split("/")[-2])
+assert row(dup)["ship_tracking"] == "" and row(dup)["ship_to"] == row(S8)["ship_to"] and money_of(dup) == money_of(S8)
+assert 'id="ship"' in get("/invoices/new") and 'id="ship"' not in get("/billing/new")
+with A.app.app_context():
+    assert all(r["ship"] == 0 and r["ship_cents"] == 0 for r in A.q("SELECT * FROM invoices WHERE recurring_id IS NOT NULL"))
+import csv as _csv, io as _io
+rows_ = list(_csv.reader(_io.StringIO(get("/export.csv")))); assert rows_[0][-1] == "Shipping" and rows_[0][10:14] == ["Total", "Paid", "Balance", "Created by"]
+assert {r_[0]: r_[-1] for r_ in rows_}[row(S8)["number"]] == "15.00" and {r_[0]: r_[-1] for r_ in rows_}[row(plain_)["number"]] == "0.00"
+# every stored total adds up
+with A.app.app_context():
+    for r_ in A.q("SELECT * FROM invoices"):
+        assert r_["total_cents"] == r_["subtotal_cents"] - r_["discount_cents"] + r_["ship_cents"] + r_["tax_cents"], r_["number"]
+# a database from before shipping
+with A.app.app_context():
+    for k_ in A.SHIP_FIELDS:
+        A.x(f"ALTER TABLE invoices DROP COLUMN {k_}")
+A.bootstrap(); A.bootstrap()
+assert row(plain_)["ship"] == 0 and row(plain_)["ship_taxable"] == 1; get(f"/invoices/{plain_}"); get(f"/invoices/{plain_}/edit")
+print("SHIPPING TESTS PASSED")

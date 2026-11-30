@@ -28,6 +28,10 @@ _Avoid_: Cycle, term
 One priced entry on an Invoice: description, quantity and unit price.
 _Avoid_: Item, row
 
+**Shipping**:
+An optional part of one Invoice for products sent to the Client: method, cost, address and tracking number. Its cost is added after the discount and isn't a Line item.
+_Avoid_: Delivery, freight, postage
+
 **Payment**:
 Money received against one Invoice, never more than that Invoice's Balance; a card convenience fee is noted on the Payment, not counted toward the Invoice.
 _Avoid_: Transaction, deposit (a deposit is a Line item)

@@ -6,7 +6,9 @@ Issued {{ inv.issue_date|datefmt }} · Due {{ inv.due_date|datefmt }}
 ------------------------------------------------------------
 {% for it in items %}{{ it.description }}{% if it.qty|float != 1 %} × {{ it.qty|qty }}{% endif %}: {{ it.amount_cents|money }}
 {% endfor %}{% if inv.discount_cents %}Discount: −{{ inv.discount_cents|money }}
-{% endif %}{% if inv.tax_cents %}{{ inv.tax_name or 'Tax' }} ({{ inv.tax_rate|qty }}%): {{ inv.tax_cents|money }}
+{% endif %}{% if inv.ship %}Shipping{% if inv.ship_method %} ({{ inv.ship_method }}){% endif %}: {{ inv.ship_cents|money }}
+{% if inv.ship_tracking %}Tracking: {{ inv.ship_tracking }}
+{% endif %}{% endif %}{% if inv.tax_cents %}{{ inv.tax_name or 'Tax' }} ({{ inv.tax_rate|qty }}%): {{ inv.tax_cents|money }}
 {% endif %}Total: {{ inv.total_cents|money }} {{ s.currency }}
 {% for p in payments %}Paid {{ p.paid_on|datefmt }}: −{{ p.amount_cents|money }}
 {% endfor %}{% if balance > 0 %}Amount due: {{ balance|money }}{% else %}Paid in full{% endif %}

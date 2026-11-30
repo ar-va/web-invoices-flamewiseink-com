@@ -49,6 +49,7 @@
           </tr>
           {% endfor %}
           {% if inv.discount_cents %}<tr><td style="padding:6px 0;color:{{ muted }};">Discount</td><td align="right" style="padding:6px 0;color:{{ muted }};">−{{ inv.discount_cents|money }}</td></tr>{% endif %}
+          {% if inv.ship %}<tr><td style="padding:6px 0;color:{{ muted }};">Shipping{% if inv.ship_method %} ({{ inv.ship_method }}){% endif %}{% if inv.ship_tracking %}<br>Tracking: {{ inv.ship_tracking }}{% endif %}</td><td align="right" valign="top" style="padding:6px 0;color:{{ muted }};">{{ inv.ship_cents|money }}</td></tr>{% endif %}
           {% if inv.tax_cents %}<tr><td style="padding:6px 0;color:{{ muted }};">{{ inv.tax_name or 'Tax' }} ({{ inv.tax_rate|qty }}%)</td><td align="right" style="padding:6px 0;color:{{ muted }};">{{ inv.tax_cents|money }}</td></tr>{% endif %}
           <tr><td style="padding:8px 0;font-weight:700;">Total</td><td align="right" style="padding:8px 0;font-weight:700;">{{ inv.total_cents|money }}</td></tr>
           {% for p in payments %}<tr><td style="padding:4px 0;color:{{ muted }};">Paid {{ p.paid_on|datefmt }}</td><td align="right" style="padding:4px 0;color:{{ muted }};">−{{ p.amount_cents|money }}</td></tr>{% endfor %}
