@@ -132,6 +132,7 @@ To roll back: revert the last "Deploy ..." commit on GitHub.
 - `app/lifecycle.py` – every invoice status, balance and permission rule, in one place
 - `app/billing.py` – monthly billing period dates
 - `app/backup.py` – nightly encrypted backups and restore
+- `app/colors.py` – readable version of the accent colour
 - `app/gunicorn.conf.py` – starts the monthly billing and backup check (every 10 minutes, one process)
 - `GLOSSARY.md` – what each invoice term and status means
 - `app/templates/` – pages (`_doc.html` is the invoice layout itself)

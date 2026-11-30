@@ -878,3 +878,46 @@ for k_ in BK:
 with A.app.app_context():
     A.save_settings({"smtp_host": ""})
 print("BACKUP TESTS PASSED")
+
+# --- readable colours, and client wording that can't lead to paying twice ---
+import colors as C
+for accent in ("#DF620C", "#ffff00", "#ffffff", "#000000", "#1c5bd8", "#7fffd4"):
+    out = C.readable_accent(accent)
+    assert re.fullmatch(r"#[0-9a-f]{6}", out), (accent, out)
+    assert C.contrast(out, "#ffffff") >= 4.5 and C.contrast(out, C.PAGE) >= 4.5, (accent, out)
+assert C.readable_accent("#1c5bd8") == "#1c5bd8" and C.readable_accent("nope") == C.readable_accent("#df620c")
+h0, h1 = (C.to_oklch(x)[2] for x in ("#df620c", C.readable_accent("#df620c")))
+assert abs(h0 - h1) < 0.02                                                                 # same hue
+css = open(os.path.join(sys.argv[1], "static", "style.css")).read()
+assert f"--accent-strong: {C.readable_accent('#df620c')};" in css
+for name, bg, fg in re.findall(r"\.badge\.(\w+) \{ background: (#\w{6}); color: (#\w{6}); \}", css):
+    assert C.contrast(fg, bg) >= 4.5, name
+assert C.contrast(re.search(r"--ok: (#\w{6})", css)[1], "#ebfbee") >= 4.5
+with A.app.app_context():
+    A.save_settings({"accent_color": "#df620c", "etransfer_enabled": "1", "helcim_enabled": "1", "helcim_fee": "0"})
+os.environ["HELCIM_API_TOKEN"] = "t"
+TOK = csrf(get("/"))
+W = new_invoice(c, TOK, "Wren", price="90"); post(f"/invoices/{W}/status", {"action": "sent"}); Wtok = row(W)["token"]
+pg = lambda qs="": anon.get(f"/i/{Wtok}{qs}").get_data(as_text=True)
+assert "--accent-strong: #bb5003" in pg() and 'id="pay-card"' in pg()
+pend = pg("?pending=1")
+assert "no need to pay again" in pend and 'id="pay-card"' not in pend and 'id="et-email"' not in pend and "How to pay" not in pend
+assert "How to pay" in pg()
+with A.app.app_context():
+    A.x("UPDATE invoices SET due_date=? WHERE id=?", ((A.today() - _dt.timedelta(days=1)).isoformat(), W))
+assert "Was due" in pg()
+with A.app.app_context():
+    A.x("UPDATE invoices SET due_date=? WHERE id=?", (A.today().isoformat(), W))
+assert "Was due" not in pg()
+# card only: the printed invoice still says how to pay
+with A.app.app_context():
+    A.save_settings({"etransfer_enabled": "0"})
+assert "How to pay" in pg() and "by credit or debit card online" in pg() and "Send an Interac" not in pg()
+with A.app.app_context():
+    A.save_settings({"etransfer_enabled": "1"})
+mailhtml = get(f"/invoices/{W}/email-preview")
+assert "$90.00 due" in mailhtml.split("Hi Wren")[0] and "background:#bb5003" in mailhtml
+post(f"/invoices/{W}/payments", {"amount": "90", "method": "e-Transfer", "paid_on": A.today().isoformat()})
+assert pg("?paid=1").count("Paid in full") == 1 and "Paid in full. Thank you!" in pg()
+os.environ.pop("HELCIM_API_TOKEN")
+print("COLOUR + CLIENT WORDING TESTS PASSED")

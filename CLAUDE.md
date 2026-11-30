@@ -50,6 +50,7 @@ Only changes under `app/`, `tests/` or the workflow trigger a build. Roll back b
 - `app/lifecycle.py` – every invoice status, balance and permission rule (pure functions; tests in `tests/test_lifecycle.py`).
 - `app/billing.py` – monthly billing period dates (pure; tests in `tests/test_billing.py`).
 - `app/backup.py` – nightly encrypted backups to R2, schedule rules, restore command (no Flask; tests in `tests/test_backup.py`). `BACKUP_…` values come only from Portainer, never the database. Keep old backups readable: never change the `FWBK1` format, add a new one.
+- `app/colors.py` – darkens the accent colour where it carries small text (pure). Use `--accent` for lines and large titles, `--accent-strong` for buttons, links and small text.
 - `app/gunicorn.conf.py` – starts the monthly billing check and the backup check after it (every 10 minutes, one process via a file lock).
 - `app/templates/` – pages; `_doc.html` is the printable invoice; `email_invoice.html/.txt` are the client emails.
 - `app/static/` – `style.css`, `app.js` (bump `?v=` in `base.html` when changing them).

@@ -33,8 +33,8 @@ Money received against one Invoice, never more than that Invoice's Balance; a ca
 _Avoid_: Transaction, deposit (a deposit is a Line item)
 
 **Balance**:
-What the Client still owes on an Invoice: its total minus its Payments.
-_Avoid_: Amount due, outstanding
+What the Client still owes on an Invoice: its total minus its Payments. Staff pages say Balance; Clients see it as "Amount due" on the pay page and in emails, and "Balance due" on the invoice document.
+_Avoid_: Outstanding
 
 ## Invoice status
 

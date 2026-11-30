@@ -13,20 +13,22 @@
 {% else %}
 {% set balance = balance_of(inv) %}
 {% if preview %}<div class="flash info no-print">Preview — this is what your client sees{% if inv.status == 'draft' %}. While it's a draft, clients only see "being updated, check back soon"{% endif %}. <a href="{{ url_for('invoice_view', iid=inv.id) }}">Back to invoice</a></div>{% endif %}
-{% if just_paid %}<div class="flash ok no-print">Payment received — thank you! A record is shown below.</div>{% endif %}
-{% if bank_pending %}<div class="flash ok no-print">Thank you, your bank payment was sent. Bank payments take a few business days to clear, and the invoice updates once it does.</div>{% endif %}
+{% if just_paid %}<div class="flash ok no-print">Payment received. {% if balance <= 0 and inv.status != 'void' %}Paid in full, thank you!{% else %}Thank you!{% endif %} It's recorded on the invoice below.</div>{% endif %}
+{% if bank_pending %}<div class="flash ok no-print">Thank you, your bank payment was sent. There's no need to pay again. Bank payments take a few business days to clear, and this invoice updates once yours does.</div>{% endif %}
 
 {% if inv.status == 'void' %}
   <div class="flash error">This invoice has been cancelled. No payment is needed.</div>
+{% elif balance > 0 and bank_pending %}
 {% elif balance > 0 %}
+{% set overdue = display_status(inv) == 'overdue' %}
 <section class="pay-panel no-print">
-  <div class="pay-amount"><span>Amount due</span><strong>{{ balance|money }}</strong><span class="muted small">Due {{ inv.due_date|datefmt }}</span></div>
+  <div class="pay-amount"><span>Amount due</span><strong>{{ balance|money }}</strong><span class="{{ 'danger' if overdue else 'muted' }} small">{{ 'Was due' if overdue else 'Due' }} {{ inv.due_date|datefmt }}</span></div>
   <div class="pay-options">
     {% if s.etransfer_enabled == '1' %}
     <div class="pay-option">
       <h2>Interac e-Transfer <span class="pill">Preferred</span></h2>
-      <div class="copy-row"><input readonly value="{{ etransfer_email_for(inv) }}" id="et-email"><button class="btn small" data-copy="#et-email">Copy email</button></div>
-      <div class="copy-row"><input readonly value="{{ inv.number }}" id="et-ref"><button class="btn small ghost" data-copy="#et-ref">Copy invoice #</button></div>
+      <div class="copy-row"><input readonly value="{{ etransfer_email_for(inv) }}" id="et-email" aria-label="e-Transfer email"><button class="btn small" data-copy="#et-email">Copy email</button></div>
+      <div class="copy-row"><input readonly value="{{ inv.number }}" id="et-ref" aria-label="Invoice number for the e-Transfer message"><button class="btn small ghost" data-copy="#et-ref">Copy invoice #</button></div>
       <p class="small pre">{{ fill_template(s.etransfer_instructions, inv) }}</p>
     </div>
     {% endif %}
@@ -42,8 +44,8 @@
     {% endif %}
   </div>
 </section>
-{% else %}
-  <div class="flash ok">Paid in full — thank you!</div>
+{% elif not just_paid %}
+  <div class="flash ok">Paid in full. Thank you!</div>
 {% endif %}
 
 <div class="public-tools no-print">{% if s.business_email %}<span class="small muted">Questions? <a href="mailto:{{ s.business_email }}">{{ s.business_email }}</a></span> · {% endif %}<button class="link" onclick="window.print()">Print or save as PDF</button></div>

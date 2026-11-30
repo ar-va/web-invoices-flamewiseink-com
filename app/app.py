@@ -33,6 +33,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import backup as K
 import billing as B
+import colors as C
 import lifecycle as L
 
 # --------------------------------------------------------------------------
@@ -1386,8 +1387,8 @@ def helcim_confirm(token):
     body = request.get_json(silent=True) or {}
     sess = q("SELECT * FROM helcim_sessions WHERE checkout_token=? AND invoice_id=?",
              (str(body.get("checkoutToken", "")), inv["id"]), one=True)
-    fail_msg = ("We couldn't confirm the payment automatically. If your card was charged, don't pay again - "
-                "we'll confirm it on our side.")
+    fail_msg = ("We couldn't confirm the payment automatically. If your card was charged, please don't pay again. "
+                "We'll confirm it on our side.")
     if not sess:
         return jsonify(error="Payment session not found. Please reload and try again."), 400
     if sess["used"]:
@@ -1473,7 +1474,8 @@ def _record_bank_payment(inv, sess, tid, source, charged, verified):
     mismatch = _txn_mismatch(source, charged, sess)
     if mismatch:
         add_event(inv["id"], f"Bank payment claim rejected (Helcim #{tid}): {mismatch} - check Helcim")
-        return jsonify(error="We couldn't confirm the payment automatically. We'll check it on our side."), 400
+        return jsonify(error="We couldn't confirm the bank payment automatically. Please don't pay again. "
+                             "We'll check it on our side."), 400
     if auth != "APPROVED":
         x("UPDATE helcim_sessions SET used=1 WHERE id=?", (sess["id"],))
         add_event(inv["id"], f"Client started a {money(charged)} bank payment (Helcim #{tid}, status "
@@ -2301,7 +2303,7 @@ def _crash(e):
 
 @app.context_processor
 def _inject():
-    return {"s": settings(), "section": _section()}
+    return {"s": settings(), "section": _section(), "accent_strong": C.readable_accent(settings()["accent_color"])}
 
 
 SECTIONS = {"invoices": ("dashboard", "invoice_"), "billing": ("plan",), "clients": ("client",),

@@ -52,11 +52,11 @@
     {% if payments %}<div class="grand"><span>Balance due</span><span>{{ balance|money }}</span></div>{% endif %}
   </div>
 
-  {% if balance > 0 and inv.status != 'void' and s.etransfer_enabled == '1' %}
+  {% if balance > 0 and not bank_pending and inv.status != 'void' and (s.etransfer_enabled == '1' or helcim_ready()) %}
   <section class="howto">
     <div class="label">How to pay</div>
-    <div class="pre">{{ fill_template(s.etransfer_instructions, inv) }}</div>
-    {% if helcim_ready() %}<div class="small muted">Pay by credit/debit card online: {{ public_url(inv) }}</div>{% endif %}
+    {% if s.etransfer_enabled == '1' %}<div class="pre">{{ fill_template(s.etransfer_instructions, inv) }}</div>{% endif %}
+    {% if helcim_ready() %}<div class="small muted">Pay {{ 'by card or bank' if s.helcim_fee == '1' else 'by credit or debit card' }} online: {{ public_url(inv) }}</div>{% endif %}
   </section>
   {% endif %}
 
