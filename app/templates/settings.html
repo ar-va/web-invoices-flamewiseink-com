@@ -65,10 +65,15 @@
       <div>
         <label class="check"><input type="checkbox" name="etransfer_enabled" {% if s.etransfer_enabled == '1' %}checked{% endif %}> Show Interac e-Transfer instructions</label>
         <label>Default e-Transfer email <input name="etransfer_email" value="{{ s.etransfer_email }}"></label>
-        <label>e-Transfer discount % <span class="hint">Off the price before tax when a client pays by e-Transfer. Used for new invoices, and you can change it on each one. 0 for none.</span>
-          <input name="etransfer_discount" id="etransfer_discount" value="{{ s.etransfer_discount }}" inputmode="decimal"></label>
-        <p class="small muted">Quote clients the full price: the discount comes off it. Tax stays as invoiced. Ask your accountant how it should be reported.</p>
-        {% if s.helcim_fee == '1' and s.etransfer_discount not in ('0', '') %}<p class="small danger">Card clients would pay Helcim's convenience fee and also miss this discount. Use one or the other.</p>{% endif %}
+        <label>Card cost % <span class="hint">What card payments cost you. It's included in item prices on new invoices and new monthly billing, and clients who pay by e-Transfer pay without it. You can change it on each one. 0 for none.</span>
+          <input name="card_cost" id="card_cost" value="{{ s.card_cost }}" inputmode="decimal"></label>
+        {% if s.card_cost not in ('0', '') %}{% set ex = price_example(s) %}{% if ex %}<p class="small" id="price-example">A {{ ex.item|money }} item shows as {{ ex.price|money }}. With {{ s.tax_name or 'tax' }}, clients pay <strong>{{ ex.card|money }}</strong> by card or <strong>{{ ex.etransfer|money }}</strong> by e-Transfer, which is your own price. It covers card rates up to {{ ex.covers }}%, charged on the total.</p>{% endif %}
+        <p class="small muted">Quote clients the price with the card cost. Ask your accountant how the e-Transfer price should be reported.</p>{% endif %}
+        {% if s.helcim_fee == '1' and (s.etransfer_discount not in ('0', '') or s.card_cost not in ('0', '')) %}<p class="small danger">Card clients would pay Helcim's convenience fee as well as {{ 'the card cost' if s.card_cost not in ('0', '') else 'missing this discount' }}. Use one or the other.</p>{% endif %}
+        <details class="plain-more" {% if s.etransfer_discount not in ('0', '') %}open{% endif %}><summary>Extra e-Transfer discount</summary>
+          <label>Extra e-Transfer discount % <span class="hint">Off the price before tax, on top of leaving out the card cost. Tax stays as invoiced. Used for new invoices. 0 for none.</span>
+            <input name="etransfer_discount" id="etransfer_discount" value="{{ s.etransfer_discount }}" inputmode="decimal"></label>
+        </details>
         <label>Other e-Transfer emails <span class="muted">(one per line, shown in the e-Transfer dropdown on invoices)</span>
           <textarea name="etransfer_emails" rows="3" placeholder="artist@example.com&#10;deposits@flamewiseink.ca">{{ s.etransfer_emails }}</textarea></label>
         <label>Instructions <textarea name="etransfer_instructions" rows="4">{{ s.etransfer_instructions }}</textarea></label>

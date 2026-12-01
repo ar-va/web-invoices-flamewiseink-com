@@ -96,6 +96,11 @@ def etransfer_discount(inv: Invoice, full_cents: int) -> int:
     return min(balance(inv), (2 * full_cents * balance(inv) + inv.total_cents) // (2 * inv.total_cents))
 
 
+def share(part: int, of: int, whole: int) -> int:
+    """How much of part belongs to `of`, when part belongs to whole (rounded half up)."""
+    return (2 * part * of + whole) // (2 * whole) if whole > 0 else 0
+
+
 def is_overdue(inv: Invoice, today: date) -> bool:
     return inv.status in OPEN_STATUSES and inv.due_date < today.isoformat()
 

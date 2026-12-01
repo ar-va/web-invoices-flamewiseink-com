@@ -30,7 +30,7 @@
       <tbody>{% for n, rate, charged, credited in r.taxes %}<tr><th scope="row">{{ n }} {{ rate|qty }}%</th><td data-label="Charged" class="r">{{ charged|money }}</td><td data-label="Credited" class="r">{{ credited|money }}</td><td data-label="Net" class="r"><strong>{{ (charged - credited)|money }}</strong></td></tr>{% endfor %}</tbody>
     </table>
     {% else %}<p class="muted">No tax charged in these days.</p>{% endif %}
-    <p class="small muted" style="margin-top:.8rem">Counted on the invoice date, for invoices that were sent, less credit notes by their own date. Void and draft invoices aren't counted. Tax you paid on your own purchases isn't here. Check with your accountant before filing.</p>
+    <p class="small muted" style="margin-top:.8rem">Counted on the invoice date, for invoices that were sent, less credit notes by their own date and the {{ s.tax_name or 'tax' }} in e-Transfer discounts by the payment date. Void and draft invoices aren't counted. Tax you paid on your own purchases isn't here. Check with your accountant before filing.</p>
     {% if tax_number_missing() %}<p class="small danger">Your {{ s.tax_number_label or 'tax number' }} isn't in Settings, so it's missing from invoices.</p>{% endif %}
   </section>
   <section class="card">

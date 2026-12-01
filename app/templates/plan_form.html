@@ -32,6 +32,10 @@
         <label>Tax name <input name="tax_name" value="{{ plan.tax_name or '' }}" id="tax_name"></label>
         <label>Tax rate % <input name="tax_rate" value="{{ plan.tax_rate }}" inputmode="decimal" id="tax_rate"></label>
       </div>
+      <div class="grid2 tight">
+        <label>Card cost % <input name="card_cost" id="card_cost" value="{{ plan.card_cost or '0' }}" inputmode="decimal"></label>
+        {% if (plan.etransfer_discount or '0') != '0' or s.etransfer_discount not in ('0', '') %}<label>Extra e-Transfer discount % <input name="etransfer_discount" id="etransfer_discount" value="{{ plan.etransfer_discount or '0' }}" inputmode="decimal"></label>{% endif %}
+      </div>
       {% set etransfer_current = plan.etransfer_email %}
       {% include "_etransfer_select.html" %}
     </section>

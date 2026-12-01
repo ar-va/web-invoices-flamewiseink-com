@@ -2,7 +2,7 @@
 {% block title %}Saved items{% endblock %}
 {% block content %}
 <h1>Saved items</h1>
-<p class="muted">Prepared line items you can add to any invoice or monthly billing in one click. You can still type custom lines on every invoice.</p>
+<p class="muted">Prepared line items you can add to any invoice or monthly billing in one click. You can still type custom lines on every invoice.{% if s.card_cost not in ('0', '') %} Enter your usual prices: new invoices include the {{ s.card_cost }}% card cost.{% endif %}</p>
 <div>
   <section class="card">
     {% if catalog %}

@@ -18,7 +18,7 @@ import sqlite3
 import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from functools import wraps
@@ -112,6 +112,7 @@ DEFAULTS = {
     "quick_items": "",
     "etransfer_enabled": "1",
     "etransfer_discount": "0",
+    "card_cost": "0",
     "etransfer_email": "pay@flamewiseink.ca",
     "smtp_host": "",
     "smtp_port": "465",
@@ -280,6 +281,21 @@ def _seed_once(con):
         con.execute("INSERT INTO settings(key,value) VALUES('seeded_catalog','1')")
 
 
+def _set_prices_once(con, new):
+    """Dec 2026: start with a 3% Card cost, left out of the e-Transfer price. Once, on the studio's own database; Settings
+    decides after. Not while card clients already pay Helcim's convenience fee: they would pay both."""
+    have = dict(con.execute("SELECT key, value FROM settings WHERE key IN ('prices_2026_12', 'helcim_fee')"))
+    if "prices_2026_12" in have:
+        return
+    done = "new" if new else ("skipped" if have.get("helcim_fee") == "1" else "set")
+    if done == "set":
+        con.executemany("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",
+                        [("card_cost", "3"), ("etransfer_discount", "0")])
+    elif done == "skipped":
+        log.warning("Card cost not set: the convenience fee is on.")
+    con.execute("INSERT INTO settings(key,value) VALUES('prices_2026_12',?)", (done,))
+
+
 def bootstrap():
     con = sqlite3.connect(DB_PATH)
     con.executescript(SCHEMA)
@@ -287,16 +303,25 @@ def bootstrap():
     for col in ("etransfer_email TEXT", "client_id INTEGER", "recurring_id INTEGER", "period_start TEXT",
                 "reminders TEXT", "ship INTEGER NOT NULL DEFAULT 0", "ship_method TEXT",
                 "ship_cents INTEGER NOT NULL DEFAULT 0", "ship_taxable INTEGER NOT NULL DEFAULT 1", "ship_to TEXT",
-                "ship_tracking TEXT", "ship_mode TEXT", "etransfer_discount TEXT",
+                "ship_tracking TEXT", "ship_mode TEXT", "etransfer_discount TEXT", "card_cost TEXT",
                 "credit_cents INTEGER NOT NULL DEFAULT 0", "refunded_cents INTEGER NOT NULL DEFAULT 0",
                 "credited_cents INTEGER NOT NULL DEFAULT 0"):
         if col.split()[0] not in cols:
             con.execute(f"ALTER TABLE invoices ADD COLUMN {col}")
     for table, name, col in (("items", "ship_cents", "INTEGER NOT NULL DEFAULT 0"),
                              ("catalog", "ship_cents", "INTEGER NOT NULL DEFAULT 0"),
-                             ("payments", "discount_cents", "INTEGER NOT NULL DEFAULT 0"), ("payments", "receipt", "TEXT")):
+                             ("items", "base_cents", "INTEGER"),          # the price before the Card cost; NULL: the same
+                             ("payments", "discount_cents", "INTEGER NOT NULL DEFAULT 0"), ("payments", "receipt", "TEXT"),
+                             ("payments", "discount_tax_cents", "INTEGER NOT NULL DEFAULT 0"),          # the tax inside the discount
+                             ("refunds", "discount_back_tax_cents", "INTEGER NOT NULL DEFAULT 0")):
         if name not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {col}")
+    if "card_cost" not in {r[1] for r in con.execute("PRAGMA table_info(recurring)")}:
+        # Monthly billing already agreed with clients keeps its prices and the discount it had
+        con.execute("ALTER TABLE recurring ADD COLUMN card_cost TEXT")
+        con.execute("ALTER TABLE recurring ADD COLUMN etransfer_discount TEXT")
+        row = con.execute("SELECT value FROM settings WHERE key='etransfer_discount'").fetchone()
+        con.execute("UPDATE recurring SET card_cost='0', etransfer_discount=?", (row[0] if row else "0",))
     if "fee" not in {r[1] for r in con.execute("PRAGMA table_info(helcim_sessions)")}:
         con.execute("ALTER TABLE helcim_sessions ADD COLUMN fee INTEGER")      # NULL: opened before this was recorded
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_inv_period ON invoices(recurring_id, period_start) "
@@ -305,6 +330,7 @@ def bootstrap():
     for old, new in OLD_ROLE_NAMES.items():
         con.execute("UPDATE users SET role=? WHERE role=?", (new, old))
     count = con.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    _set_prices_once(con, new=count == 0)
     if count == 0:
         email = os.environ.get("ADMIN_EMAIL", "").strip()
         pw = os.environ.get("ADMIN_PASSWORD", "")
@@ -499,6 +525,36 @@ def compute_totals(items, tax_rate, discount_cents, ship_cents=0, ship_taxable=T
     return {"subtotal": subtotal, "discount": disc, "tax": tax, "total": subtotal - disc + ship_cents + tax}
 
 
+def line_amount(qty, unit_cents):
+    return int((Decimal(qty) * unit_cents).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def raised(cents, percent):
+    """A unit price with the Card cost. $0 and negative lines (deposits, credits) stay as they are."""
+    if cents <= 0:
+        return cents
+    return int((Decimal(cents) * (100 + Decimal(str(percent or "0"))) / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def price_example(s, cents=10000):
+    """What an item of $100 comes to with these settings, tax included: by card and by e-Transfer. covers is the highest card
+    rate the Card cost pays for: cards charge it on the total, tax included. None while the form holds something unusable."""
+    try:
+        cost, tax = (Decimal(str(s[k] or "0")) for k in ("card_cost", "tax_rate"))
+    except InvalidOperation:
+        return None
+    if not all(v.is_finite() and 0 <= v <= 100 for v in (cost, tax)):
+        return None
+
+    def total(unit):
+        return compute_totals([{"amount_cents": unit, "taxable": True}], tax, 0)["total"]
+    covers = cost / ((100 + cost) * (100 + tax)) * 10000
+    return {"item": cents, "price": raised(cents, cost), "card": total(raised(cents, cost)), "etransfer": total(cents),
+            "covers": fmt_qty(covers.quantize(Decimal("0.01"), rounding=ROUND_DOWN))}
+
+
+app.jinja_env.globals["price_example"] = price_example
+
 SHIP_FIELDS = ("ship", "ship_mode", "ship_method", "ship_cents", "ship_taxable", "ship_to", "ship_tracking")
 NO_SHIPPING = {"ship": 0, "ship_mode": "total", "ship_method": "", "ship_cents": 0, "ship_taxable": 1, "ship_to": "", "ship_tracking": ""}
 
@@ -592,16 +648,25 @@ app.jinja_env.globals.update(etransfer_email_for=etransfer_email_for, etransfer_
 
 
 def etransfer_offer(inv):
-    """What paying the rest by e-Transfer costs: {"discount", "due", "percent"} in cents. No discount: due is the Balance.
+    """What paying the rest by e-Transfer costs: {"discount", "due", "tax"} in cents. No discount: due is the Balance.
 
-    Like CRA's early-payment discounts, it's a percentage of the price before tax; the tax stays as invoiced.
+    The Card cost comes off with the tax on it, so the client pays the price staff typed; tax is the part of the discount that
+    is tax. An extra percentage, if any, is off the price before tax and leaves the tax as invoiced.
     """
     i = L.Invoice.from_row(inv)
-    pct = Decimal(str(inv["etransfer_discount"] or "0"))
-    price = inv["subtotal_cents"] - inv["discount_cents"] + inv["ship_cents"]
-    full = int((price * pct / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-    off = L.etransfer_discount(i, full) if settings()["etransfer_enabled"] == "1" else 0
-    return {"discount": off, "due": L.balance(i) - off, "percent": pct}
+    none = {"discount": 0, "due": L.balance(i), "tax": 0}
+    if settings()["etransfer_enabled"] != "1" or L.balance(i) <= 0:
+        return none
+    price, cost, tax = inv["subtotal_cents"] - inv["discount_cents"] + inv["ship_cents"], 0, 0
+    if Decimal(str(inv["card_cost"] or "0")) > 0:
+        items = [{"amount_cents": line_amount(r["qty"], base_of(r)), "taxable": r["taxable"]}
+                 for r in q("SELECT * FROM items WHERE invoice_id=?", (inv["id"],))]
+        base = compute_totals(items, inv["tax_rate"], inv["discount_cents"], inv["ship_cents"], bool(inv["ship_taxable"]))
+        cost, tax = inv["total_cents"] - base["total"], inv["tax_cents"] - base["tax"]
+        price -= cost - tax
+    extra = int((price * Decimal(str(inv["etransfer_discount"] or "0")) / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    off = L.etransfer_discount(i, cost + extra)
+    return {"discount": off, "due": L.balance(i) - off, "tax": L.share(tax, off, cost + extra)}
 
 
 app.jinja_env.globals["etransfer_offer"] = etransfer_offer
@@ -871,7 +936,7 @@ app.jinja_env.globals["tax_number_missing"] = tax_number_missing
 ERROR_FIELDS = (("Client name", "client_name"), ("Client email", "client_email"), ("Issue date", "issue_date"),
                 ("Due date", "due_date"), ("Line ", "items"), ("Add at least one line", "items"), ("Discount", "discount"),
                 ("Shipping cost", "ship_cost"), ("Reminder", "reminders"), ("Use at most", "reminders"),
-                ("e-Transfer discount", "etransfer_discount"), ("Tax rate", "tax_rate"), ("tax rate", "tax_rate"),
+                ("e-Transfer discount", "etransfer_discount"), ("Card cost", "card_cost"), ("Tax rate", "tax_rate"), ("tax rate", "tax_rate"),
                 ("Invoice number", "number"), ("Next invoice number", "next_number"), ("Accent", "accent_color"),
                 ("Email port", "smtp_port"), ("Refund", "refund"), ("Credit", "credit"), ("Report dates", "from"), ("Default due days", "default_due_days"), ("Wrong email", "email"))
 
@@ -888,7 +953,8 @@ app.jinja_env.globals["error_field"] = error_field
 # --------------------------------------------------------------------------
 
 
-def parse_invoice_form(form):
+def parse_invoice_form(form, keep_increase="0"):
+    """keep_increase: the Card cost to use when the form has no field for it."""
     errors = []
     data = {
         "client_name": form.get("client_name", "").strip(),
@@ -932,7 +998,14 @@ def parse_invoice_form(form):
         errors.append(f"Discount: {e}")
         data["discount_cents"] = 0
 
-    items, item_errors = parse_items(form)
+    data["card_cost"] = form.get("card_cost", keep_increase or "0").strip() or "0"
+    try:
+        data["card_cost"] = check_percent(data["card_cost"], "Card cost")
+        percent = data["card_cost"]
+    except ValueError as e:
+        errors.append(str(e))
+        percent = "0"
+    items, item_errors = parse_items(form, percent)
     errors += item_errors
     data["save_client"] = form.get("save_client") == "1"
     data["reminders_given"], data["reminders"], rem_errors = parse_reminders(form)
@@ -947,11 +1020,17 @@ def parse_invoice_form(form):
     return data, items, errors + rem_errors + ship_errors
 
 
-def check_etransfer_discount(text):
-    pct = to_decimal(text or "0", "e-Transfer discount")
+def check_percent(text, name):
+    pct = to_decimal(text or "0", name)
     if pct < 0 or pct > MOST_DISCOUNT:
-        raise ValueError(f"e-Transfer discount must be between 0 and {MOST_DISCOUNT}%.")
+        raise ValueError(f"{name} must be between 0 and {MOST_DISCOUNT}%.")
+    if pct != round(pct, 2):
+        raise ValueError(f"{name} can have two decimals at most, like 2.75.")
     return fmt_qty(pct)
+
+
+def check_etransfer_discount(text):
+    return check_percent(text, "e-Transfer discount")
 
 
 MOST_DISCOUNT = 20
@@ -1009,8 +1088,8 @@ def parse_reminders(form):
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
-def parse_items(form):
-    """Line items from the shared editor. Returns (items, errors)."""
+def parse_items(form, increase="0"):
+    """Line items from the shared editor, with the Card cost added. Returns (items, errors)."""
     items, errors = [], []
     descs = form.getlist("item_desc")
     qtys = form.getlist("item_qty")
@@ -1030,11 +1109,12 @@ def parse_items(form):
             if not desc:
                 raise ValueError("needs a description")
             qty = to_decimal(qty_s or "1", "quantity")
-            unit = to_cents(price_s)
+            base = to_cents(price_s)
+            unit = raised(base, increase)
             row["ship_cents"] = to_cents(ship_s)
             if row["ship_cents"] < 0:
                 raise ValueError("shipping can't be less than $0")
-            row.update(qty=str(qty), unit_cents=unit,
+            row.update(qty=str(qty), unit_cents=unit, base_cents=base,
                        amount_cents=int((qty * unit).quantize(Decimal("1"), rounding=ROUND_HALF_UP)))
         except ValueError as e:
             errors.append(f"Line {idx + 1}: {e}")
@@ -1069,7 +1149,7 @@ def _form_context(inv, items, is_new):
 def invoice_new():
     s = settings()
     if request.method == "POST":
-        data, items, errors = parse_invoice_form(request.form)
+        data, items, errors = parse_invoice_form(request.form, s["card_cost"])
         if errors:
             for e in errors:
                 flash(e, "error")
@@ -1089,7 +1169,7 @@ def invoice_new():
         "due_date": (day + timedelta(days=int(s["default_due_days"] or 0))).isoformat(),
         "tax_name": s["tax_name"], "tax_rate": s["tax_rate"], "notes": s["default_notes"], "terms": s["default_terms"],
         "etransfer_email": s["etransfer_email"], "etransfer_discount": s["etransfer_discount"],
-        "number": "", "discount": "",
+        "card_cost": s["card_cost"], "number": "", "discount": "",
     }
     items = [{"description": "", "qty": "1", "price": "", "taxable": True}]
     return render_template("invoice_form.html", **_form_context(inv, items, True))
@@ -1114,7 +1194,7 @@ def invoice_edit(iid):
     except L.LifecycleError as e:
         return refuse(iid, e)
     if request.method == "POST":
-        data, items, errors = parse_invoice_form(request.form)
+        data, items, errors = parse_invoice_form(request.form, inv["card_cost"])
         if not data["reminders_given"]:
             data["reminders"] = inv["reminders"]
         if not data["ship_given"]:
@@ -1139,13 +1219,21 @@ def invoice_edit(iid):
         _remember_new_etransfer(data)
         flash("Invoice saved.", "ok")
         return redirect(url_for("invoice_view", iid=iid))
-    items = [{"description": r["description"], "qty": fmt_qty(r["qty"]), "price": plain_money(r["unit_cents"]),
+    rows = q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (iid,))
+    items = [{"description": r["description"], "qty": fmt_qty(r["qty"]), "price": plain_money(base_of(r)),
               "taxable": bool(r["taxable"]), "ship": plain_money(r["ship_cents"]) if r["ship_cents"] else ""}
-             for r in q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (iid,))]
+             for r in rows]
     data = dict(inv)
+    if any(r["base_cents"] is None for r in rows):
+        data["card_cost"] = "0"            # these prices are final: don't add it to them
     data["discount"] = plain_money(inv["discount_cents"]) if inv["discount_cents"] else ""
     data["ship_cost"] = plain_money(inv["ship_cents"]) if inv["ship_cents"] else ""
     return render_template("invoice_form.html", **_form_context(data, items, False))
+
+
+def base_of(item):
+    """What staff typed for a line, before the Card cost."""
+    return item["unit_cents"] if item["base_cents"] is None else item["base_cents"]
 
 
 def _next_number(con):
@@ -1200,16 +1288,18 @@ def _insert_invoice(con, data, items, owner_id, status, created_event, recurring
 
 def _save_shipping(con, iid, data):
     s_ = shipping_of(data)
-    con.execute("UPDATE invoices SET " + ",".join(f"{k}=?" for k in SHIP_FIELDS) + ", etransfer_discount=? WHERE id=?",
-                [s_[k] for k in SHIP_FIELDS] + [data.get("etransfer_discount"), iid])
+    con.execute("UPDATE invoices SET " + ",".join(f"{k}=?" for k in SHIP_FIELDS) + ", etransfer_discount=?, card_cost=? WHERE id=?",
+                [s_[k] for k in SHIP_FIELDS] + [data.get("etransfer_discount"), data.get("card_cost"), iid])
 
 
 def _insert_items(con, table, key, owner_id, items, with_amount):
     for pos, it in enumerate(items):
-        cols = f"{key},position,description,qty,unit_cents,taxable" + (",amount_cents,ship_cents" if with_amount else "")
-        vals = [owner_id, pos, it["description"], it["qty"], it["unit_cents"], 1 if it["taxable"] else 0]
+        # an invoice keeps both prices; monthly billing keeps what was typed and adds the increase each time
+        base = it.get("base_cents", it["unit_cents"])
+        cols = f"{key},position,description,qty,unit_cents,taxable" + (",amount_cents,ship_cents,base_cents" if with_amount else "")
+        vals = [owner_id, pos, it["description"], it["qty"], it["unit_cents"] if with_amount else base, 1 if it["taxable"] else 0]
         if with_amount:
-            vals += [it["amount_cents"], it.get("ship_cents", 0)]
+            vals += [it["amount_cents"], it.get("ship_cents", 0), base]
         con.execute(f"INSERT INTO {table}({cols}) VALUES({','.join('?' * len(vals))})", vals)
 
 
@@ -1358,9 +1448,11 @@ def payment_add(iid):
     try:
         L.require(state(inv), actor(), L.RECORD_PAYMENT)
         amount = to_cents(request.form.get("amount"))
-        credit = 0
+        credit = credit_tax = 0
         if request.form.get("method") == "e-Transfer":
-            new_status, credit = L.after_etransfer(state(inv), amount, etransfer_offer(inv)["discount"])
+            offer = etransfer_offer(inv)
+            new_status, credit = L.after_etransfer(state(inv), amount, offer["discount"])
+            credit_tax = L.share(offer["tax"], credit, offer["discount"])
         else:
             new_status = L.after_payment(state(inv), amount)
         paid_on = request.form.get("paid_on") or today().isoformat()
@@ -1373,10 +1465,10 @@ def payment_add(iid):
         pend = None
     with db() as con:
         con.execute("""INSERT INTO payments(invoice_id,method,amount_cents,paid_on,reference,note,created_by,created_at,
-                       helcim_transaction_id,discount_cents) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                       helcim_transaction_id,discount_cents,discount_tax_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                     (iid, method, amount, paid_on, request.form.get("reference", "").strip(),
                      request.form.get("note", "").strip(), current_user()["id"], now_iso(),
-                     pend["helcim_transaction_id"] if pend else None, credit))
+                     pend["helcim_transaction_id"] if pend else None, credit, credit_tax))
         _want_receipt(con, inv, not request.form.get("receipt_form") or request.form.get("send_receipt") == "1")
         if pend:            # the Bank payment on its way is this one: don't record it again when it clears
             con.execute("UPDATE pending_bank SET status='cleared', resolved_at=? WHERE id=?", (now_iso(), pend["id"]))
@@ -1415,12 +1507,13 @@ def invoice_duplicate(iid):
     s = settings()
     day = today()
     data = {k: inv[k] for k in ("client_name", "client_email", "client_phone", "client_address", "tax_name",
-                                 "tax_rate", "notes", "terms", "etransfer_email", "reminders", "etransfer_discount")}
+                                 "tax_rate", "notes", "terms", "etransfer_email", "reminders", "etransfer_discount",
+                                 "card_cost")}
     data.update(issue_date=day.isoformat(),
                 due_date=(day + timedelta(days=int(s["default_due_days"] or 0))).isoformat(),
                 discount_cents=inv["discount_cents"], number="", save_client=False)
     data.update(shipping_of(inv), ship_tracking="")         # a new parcel gets its own tracking number
-    items = [{"description": r["description"], "qty": r["qty"], "unit_cents": r["unit_cents"],
+    items = [{"description": r["description"], "qty": r["qty"], "unit_cents": r["unit_cents"], "base_cents": base_of(r),
               "taxable": bool(r["taxable"]), "amount_cents": r["amount_cents"], "ship_cents": r["ship_cents"]}
              for r in q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (iid,))]
     new_id = save_invoice(None, data, items)
@@ -1528,7 +1621,8 @@ def invoice_pdf_bytes(inv):
     for p in payments:
         t.append((f"Paid {datefmt(p['paid_on'])}, {p['method']}", f"-{money(p['amount_cents'])}", ""))
         if p["discount_cents"]:
-            t.append(("e-Transfer discount", f"-{money(p['discount_cents'])}", ""))
+            t.append(("e-Transfer discount" + (f" ({tax} {money(p['discount_tax_cents'])} incl.)" if p["discount_tax_cents"] else ""),
+                      f"-{money(p['discount_cents'])}", ""))
     for r in refunds_of(inv):
         t.append((f"Refunded {datefmt(r['refunded_on'])}, {r['method']}", money(r["amount_cents"] + r["discount_back_cents"]), ""))
     for c in credits_of(inv):
@@ -1537,7 +1631,7 @@ def invoice_pdf_bytes(inv):
         t.append(("Balance due", money(bal), "grand"))
     pay = bal > 0 and inv["status"] != L.VOID and not bank_pending(inv["id"])
     if pay and offer["discount"]:
-        t.append((f"By e-Transfer (save {money(offer['discount'])})", money(offer["due"]), "save"))
+        t.append((f"By e-Transfer (save {money(offer['discount'])}" + (f", {tax} incl.)" if offer["tax"] else ")"), money(offer["due"]), "save"))
     d["totals"] = t
     how = []
     if pay and s["etransfer_enabled"] == "1":
@@ -1748,10 +1842,15 @@ def invoice_refund(iid):
         method = request.form.get("method") if request.form.get("method") in PAY_METHODS else "Other"
         with db() as con:
             cid, number = _add_credit_note(con, inv, out.credit_note_cents, on, reason) if out.credit_note_cents else (None, "")
+            given = con.execute("SELECT COALESCE(SUM(discount_cents),0), COALESCE(SUM(discount_tax_cents),0) FROM payments "
+                                "WHERE invoice_id=?", (iid,)).fetchone()
+            back = con.execute("SELECT COALESCE(SUM(discount_back_cents),0), COALESCE(SUM(discount_back_tax_cents),0) FROM refunds "
+                               "WHERE invoice_id=?", (iid,)).fetchone()
+            back_tax = L.share(given[1], back[0] + out.discount_back_cents, given[0]) - back[1] if out.discount_back_cents else 0
             con.execute("""INSERT INTO refunds(invoice_id,amount_cents,method,refunded_on,reason,reference,discount_back_cents,
-                           credit_note_id,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                           credit_note_id,created_by,created_at,discount_back_tax_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                         (iid, amount, method, on, reason, request.form.get("reference", "").strip()[:100], out.discount_back_cents,
-                         cid, current_user()["id"], now_iso()))
+                         cid, current_user()["id"], now_iso(), back_tax))
             _move(con, inv, refunded=amount, credited=out.credit_note_cents)
             set_status(con, inv, out.status, f"{money(amount)} {method} refund recorded by {current_user()['name']}: {reason}"
                        + (f" (credit note {number})" if number else " (still owed)"), credit_delta=-out.discount_back_cents)
@@ -1878,6 +1977,14 @@ def report_data(first, last):
     for r in q("""SELECT COALESCE(NULLIF(i.tax_name,''),'Tax') name, i.tax_rate rate, SUM(c.tax_cents) v FROM credit_notes c
                   JOIN invoices i ON i.id=c.invoice_id WHERE c.issued_on BETWEEN ? AND ? GROUP BY 1,2""", span):
         taxes.setdefault((r["name"], r["rate"]), [0, 0])[1] = r["v"]
+    # the tax inside e-Transfer discounts was never collected: it's credited on the day of the Payment, and comes back with a Refund
+    for sign, sql in ((1, "SELECT i.tax_name, i.tax_rate, SUM(p.discount_tax_cents) v FROM payments p JOIN invoices i ON i.id=p.invoice_id "
+                          "WHERE p.paid_on BETWEEN ? AND ? GROUP BY 1,2"),
+                      (-1, "SELECT i.tax_name, i.tax_rate, SUM(r.discount_back_tax_cents) v FROM refunds r JOIN invoices i ON i.id=r.invoice_id "
+                           "WHERE r.refunded_on BETWEEN ? AND ? GROUP BY 1,2")):
+        for r in q(sql, span):
+            if r["v"]:
+                taxes.setdefault((r["tax_name"] or "Tax", r["tax_rate"]), [0, 0])[1] += sign * r["v"]
     discounts = q("SELECT COALESCE(SUM(discount_cents),0) v FROM payments WHERE paid_on BETWEEN ? AND ?", span, one=True)["v"] \
         - q("SELECT COALESCE(SUM(discount_back_cents),0) v FROM refunds WHERE refunded_on BETWEEN ? AND ?", span, one=True)["v"]
     months = []
@@ -2648,11 +2755,15 @@ def plan_or_404(rid):
 
 
 def plan_items(rid):
-    rows = q("SELECT * FROM recurring_items WHERE recurring_id=? ORDER BY position", (rid,))
-    return [{"description": r["description"], "qty": r["qty"], "unit_cents": r["unit_cents"],
-             "taxable": bool(r["taxable"]),
-             "amount_cents": int((Decimal(r["qty"]) * r["unit_cents"]).quantize(Decimal("1"), rounding=ROUND_HALF_UP))}
-            for r in rows]
+    """The lines each invoice gets: what was typed, with this Monthly billing's Card cost added."""
+    percent = q("SELECT card_cost FROM recurring WHERE id=?", (rid,), one=True)["card_cost"]
+    out = []
+    for r in q("SELECT * FROM recurring_items WHERE recurring_id=? ORDER BY position", (rid,)):
+        unit = raised(r["unit_cents"], percent)
+        out.append({"description": r["description"], "qty": r["qty"], "unit_cents": unit, "base_cents": r["unit_cents"],
+                    "taxable": bool(r["taxable"]),
+                    "amount_cents": line_amount(r["qty"], unit)})
+    return out
 
 
 def plan_total(r):
@@ -2672,7 +2783,8 @@ app.jinja_env.globals.update(plan_total=plan_total, plan_next_label=plan_next_la
                              schedule_label=B.schedule_label)
 
 
-def _parse_plan_form(form):
+def _parse_plan_form(form, keep=None):
+    """keep: the Monthly billing being edited, for what the form leaves out."""
     errors = []
     data = {k: form.get(k, "").strip() for k in ("tax_name", "notes", "terms",
                                                   "start_date", "stop_after", "discount")}
@@ -2710,7 +2822,13 @@ def _parse_plan_form(form):
     except ValueError as e:
         errors.append(f"Discount: {e}")
         data["discount_cents"] = 0
-    items, item_errors = parse_items(form)
+    for key, name in (("card_cost", "Card cost"), ("etransfer_discount", "e-Transfer discount")):
+        data[key] = form.get(key, (keep or settings())[key] or "").strip() or "0"
+        try:
+            data[key] = check_percent(data[key], name)
+        except ValueError as e:
+            errors.append(str(e))
+    items, item_errors = parse_items(form)            # as typed; plan_items() adds the increase
     return data, items, errors + item_errors
 
 
@@ -2747,12 +2865,13 @@ def plan_new():
         with db() as con:
             cur = con.execute(
                 """INSERT INTO recurring(client_id,start_date,anchor_day,next_period_start,stop_after,status,tax_name,
-                   tax_rate,discount_cents,notes,terms,etransfer_email,created_by,created_at,updated_at)
-                   VALUES(?,?,?,?,?,'active',?,?,?,?,?,?,?,?,?)""",
+                   tax_rate,discount_cents,notes,terms,etransfer_email,created_by,created_at,updated_at,
+                   card_cost,etransfer_discount)
+                   VALUES(?,?,?,?,?,'active',?,?,?,?,?,?,?,?,?,?,?)""",
                 (data["client_id"], data["start"].isoformat(), data["start"].day, first.isoformat(),
                  data["stop"].isoformat() if data["stop"] else None, data["tax_name"], data["tax_rate"],
                  data["discount_cents"], data["notes"], data["terms"], data["etransfer_email"] or None,
-                 current_user()["id"], ts, ts))
+                 current_user()["id"], ts, ts, data["card_cost"], data["etransfer_discount"]))
             rid = cur.lastrowid
             _insert_items(con, "recurring_items", "recurring_id", rid, items, with_amount=False)
         _remember_new_etransfer(data)
@@ -2765,7 +2884,8 @@ def plan_new():
     s = settings()
     plan = {"client_id": request.args.get("client_id", type=int), "start_date": today().isoformat(),
             "stop_after": "", "tax_name": s["tax_name"], "tax_rate": s["tax_rate"], "discount": "",
-            "notes": s["default_notes"], "terms": s["default_terms"], "etransfer_email": s["etransfer_email"]}
+            "notes": s["default_notes"], "terms": s["default_terms"], "etransfer_email": s["etransfer_email"],
+            "card_cost": s["card_cost"], "etransfer_discount": s["etransfer_discount"]}
     return render_template("plan_form.html", **_plan_form_context(
         plan, [{"description": "", "qty": "1", "price": "", "taxable": True}], True))
 
@@ -2790,7 +2910,7 @@ def plan_edit(rid):
         form = request.form.copy()
         if has_invoices:
             form["start_date"] = r["start_date"]          # schedule is fixed once billing started
-        data, items, errors = _parse_plan_form(form)
+        data, items, errors = _parse_plan_form(form, r)
         if errors:
             for e in errors:
                 flash(e, "error")
@@ -2801,12 +2921,12 @@ def plan_edit(rid):
             nxt = B.first_period_start(data["start"], today()).isoformat()
         with db() as con:
             con.execute("""UPDATE recurring SET client_id=?,start_date=?,anchor_day=?,next_period_start=?,stop_after=?,
-                           tax_name=?,tax_rate=?,discount_cents=?,notes=?,terms=?,etransfer_email=?,updated_at=?
-                           WHERE id=?""",
+                           tax_name=?,tax_rate=?,discount_cents=?,notes=?,terms=?,etransfer_email=?,updated_at=?,
+                           card_cost=?,etransfer_discount=? WHERE id=?""",
                         (data["client_id"], data["start"].isoformat(), data["start"].day, nxt,
                          data["stop"].isoformat() if data["stop"] else None, data["tax_name"], data["tax_rate"],
                          data["discount_cents"], data["notes"], data["terms"], data["etransfer_email"] or None,
-                         now_iso(), rid))
+                         now_iso(), data["card_cost"], data["etransfer_discount"], rid))
             con.execute("DELETE FROM recurring_items WHERE recurring_id=?", (rid,))
             _insert_items(con, "recurring_items", "recurring_id", rid, items, with_amount=False)
         _remember_new_etransfer(data)
@@ -2815,7 +2935,7 @@ def plan_edit(rid):
         return redirect(url_for("plan_view", rid=rid))
     plan = dict(r)
     plan["discount"] = plain_money(r["discount_cents"]) if r["discount_cents"] else ""
-    items = [{"description": i["description"], "qty": fmt_qty(i["qty"]), "price": plain_money(i["unit_cents"]),
+    items = [{"description": i["description"], "qty": fmt_qty(i["qty"]), "price": plain_money(i["base_cents"]),
               "taxable": i["taxable"]} for i in plan_items(rid)]
     return render_template("plan_form.html", **_plan_form_context(plan, items, False, has_invoices))
 
@@ -2883,7 +3003,7 @@ def _create_period_invoice(r, start):
             "due_date": (start + timedelta(days=int(settings()["default_due_days"] or 0))).isoformat(),
             "tax_name": r["tax_name"], "tax_rate": r["tax_rate"], "discount_cents": r["discount_cents"],
             "notes": r["notes"], "terms": r["terms"], "etransfer_email": r["etransfer_email"],
-            "etransfer_discount": settings()["etransfer_discount"]}
+            "etransfer_discount": r["etransfer_discount"], "card_cost": r["card_cost"]}
     total = compute_totals(items, r["tax_rate"], r["discount_cents"])["total"]
     status = L.after_send(L.Invoice(L.DRAFT, total, 0, data["due_date"], r["created_by"]))
     try:
@@ -3161,7 +3281,7 @@ def uploads(name):
 TEXT_SETTINGS = ["business_name", "business_address", "business_email", "business_phone", "business_website",
                  "tax_number_label", "tax_number", "accent_color", "invoice_title", "invoice_prefix", "next_number",
                  "default_due_days", "tax_name", "tax_rate", "currency", "default_notes", "default_terms",
-                 "creator_label", "etransfer_email", "etransfer_discount", "etransfer_emails", "etransfer_instructions", "email_subject", "email_body",
+                 "creator_label", "etransfer_email", "etransfer_discount", "card_cost", "etransfer_emails", "etransfer_instructions", "email_subject", "email_body",
                  "smtp_host", "smtp_port", "smtp_security", "smtp_user", "smtp_from"]
 BOOL_SETTINGS = ["show_artist", "etransfer_enabled", "helcim_enabled", "helcim_fee"]
 
@@ -3186,6 +3306,10 @@ def settings_page():
             errors.append(str(e))
         try:
             vals["etransfer_discount"] = check_etransfer_discount(vals["etransfer_discount"])
+        except ValueError as e:
+            errors.append(str(e))
+        try:
+            vals["card_cost"] = check_percent(vals["card_cost"], "Card cost")
         except ValueError as e:
             errors.append(str(e))
         if vals["currency"] not in ("CAD", "USD"):

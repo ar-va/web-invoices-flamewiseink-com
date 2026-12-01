@@ -43,16 +43,18 @@
 
   <h2 class="muted">Optional</h2>
   <details class="more" {% if has_errors %}open{% endif %}>
-    <summary>Tax and e-Transfer <span>{{ inv.tax_name or 'Tax' }} {{ inv.tax_rate }}%{% if s.etransfer_enabled == '1' and inv.etransfer_discount and inv.etransfer_discount != '0' %} · {{ inv.etransfer_discount }}% off by e-Transfer{% endif %}</span></summary>
+    <summary>Tax, card cost and e-Transfer <span>{{ inv.tax_name or 'Tax' }} {{ inv.tax_rate }}%{% if inv.card_cost and inv.card_cost != '0' %} · {{ inv.card_cost }}% card cost{% endif %}{% if s.etransfer_enabled == '1' and inv.etransfer_discount and inv.etransfer_discount != '0' %} · {{ inv.etransfer_discount }}% extra off by e-Transfer{% endif %}</span></summary>
     <div class="inner">
       <div class="grid2 tight">
         <label>Tax name <input name="tax_name" value="{{ inv.tax_name or '' }}" id="tax_name"></label>
         <label>Tax rate % <input name="tax_rate" value="{{ inv.tax_rate }}" inputmode="decimal" id="tax_rate"></label>
       </div>
+      <label>Card cost % <span class="hint">Included in every item's price. Clients who pay by e-Transfer pay without it. 0 for none.</span>
+        <input name="card_cost" id="card_cost" value="{{ inv.card_cost or '0' }}" inputmode="decimal"></label>
       {% set etransfer_current = inv.etransfer_email %}
       {% include "_etransfer_select.html" %}
-      {% if s.etransfer_enabled == '1' %}
-      <label>e-Transfer discount % <span class="hint">Off the price before tax when the client pays the rest by e-Transfer. 0 for none.</span>
+      {% if s.etransfer_enabled == '1' and (inv.etransfer_discount or '0') != '0' or s.etransfer_discount not in ('0', '') %}
+      <label>Extra e-Transfer discount % <span class="hint">Off the price before tax when the client pays the rest by e-Transfer. 0 for none.</span>
         <input name="etransfer_discount" id="etransfer_discount" value="{{ inv.etransfer_discount or '0' }}" inputmode="decimal"></label>
       {% endif %}
     </div>

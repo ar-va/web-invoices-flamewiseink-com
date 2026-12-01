@@ -1817,3 +1817,116 @@ cp_ = js_.split("const copied = new WeakMap()")[1].split("announce('Copied')")[0
 assert "was ? was.label : btn.innerHTML" in cp_ and "clearTimeout(was.timer)" in cp_ and ".btn[data-copy] { min-width: 88px; }" in css   # two quick clicks: the label always comes back
 assert "dataset.leaving) return" in js_
 print("MOTION TESTS PASSED")
+
+# --- card cost: included once in every item, kept on each invoice, never its own line, and off again by e-Transfer, tax and all ---
+import sqlite3 as _sq
+assert [A.raised(c_, "3") for c_ in (30000, 333, 1, 0, -10000)] == [30900, 343, 1, 0, -10000] and A.raised(50, "1") == 51 and A.raised(100, None) == A.raised(100, "0") == 100 and A.raised(10000, "2.75") == 10275
+def lines_of(i):
+    with A.app.app_context(): return [(r_["base_cents"], r_["unit_cents"], r_["amount_cents"]) for r_ in A.q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (i,))]
+post("/settings", dict(base, card_cost="3")); st_ = get("/settings")
+assert 'id="card_cost" value="3"' in st_ and "item shows as $103.00" in st_ and "<strong>$116.39</strong> by card or <strong>$113.00</strong> by e-Transfer" in st_ and "card rates up to 2.57%" in st_
+assert 'id="card_cost" value="3"' in get("/invoices/new") and "new invoices include the 3% card cost" in get("/items") and 'id="etransfer_discount"' not in get("/invoices/new")
+P1 = ship_invoice(items=(("Session", "1", "300", "1"),), ship_form=""); assert lines_of(P1) == [(30000, 30900, 30900)] and money_of(P1) == (30900, 0, 0, 4017, 34917) and row(P1)["card_cost"] == "3"
+post(f"/invoices/{P1}/status", {"action": "sent"}); assert offer_of(P1) == (1017, 33900)                        # exactly 300.00 + 13%: what staff typed
+# what the client gets: the raised price, nothing about an increase
+for pg_ in (page_of(P1), get(f"/invoices/{P1}/email-preview")):
+    assert "$309.00" in pg_ and "$300.00" not in pg_ and "card cost" not in pg_.lower() and "$339.00" in pg_ and "save $10.17" in pg_.lower()
+d_, _ = pdf_of(f"/i/{row(P1)['token']}/pdf", anon); assert "309.00" in str(d_["lines"]) and "card cost" not in str(d_).lower() and ("By e-Transfer (save $10.17, HST incl.)", "$339.00", "save") in d_["totals"]
+assert "Prices include the 3% card cost. By e-Transfer: $339.00" in get(f"/invoices/{P1}") and "Prices include" not in get(f"/invoices/{L5_}")
+# the form shows what was typed, so saving again and again never adds it twice
+P2 = ship_invoice(items=(("Session", "2", "33.33", "1"), ("Aftercare", "1.5", "20", "0"), ("Deposit", "1", "-100", "1")), **dict(on, ship_cost="15"))
+assert lines_of(P2) == [(3333, 3433, 6866), (2000, 2060, 3090), (-10000, -10000, -10000)] and row(P2)["ship_cents"] == 1500    # not deposits, not shipping
+ed_ = get(f"/invoices/{P2}/edit"); assert 'name="item_price" value="33.33"' in ed_ and 'name="item_price" value="-100.00"' in ed_ and "34.33" not in ed_
+one_ = dict(item_desc=["Session"], item_qty=["1"], item_price=["300"], item_taxable=["1"], ship_form="")
+for _ in range(3): sedit(P1, card_cost="3", **one_); assert lines_of(P1) == [(30000, 30900, 30900)] and money_of(P1)[4] == 34917
+sedit(P1, **one_); assert row(P1)["card_cost"] == "3" and money_of(P1)[4] == 34917                         # an edit without the field keeps it
+sedit(P1, card_cost="0", **one_); assert lines_of(P1) == [(30000, 30000, 30000)] and money_of(P1)[4] == 33900
+sedit(P1, card_cost="", **one_); assert row(P1)["card_cost"] == "0"
+sedit(P1, card_cost="5", **one_); assert lines_of(P1) == [(30000, 31500, 31500)]
+# Settings are for new ones only; a copy keeps its own
+post("/settings", dict(base, card_cost="1")); assert row(P1)["card_cost"] == "5" and lines_of(P1) == [(30000, 31500, 31500)]
+cp_ = int(post(f"/invoices/{P1}/duplicate", {}).headers["Location"].split("/")[-2]); assert row(cp_)["card_cost"] == "5" and lines_of(cp_) == lines_of(P1) and 'name="item_price" value="300.00"' in get(f"/invoices/{cp_}/edit")
+# an invoice from before: no base price, nothing changes until someone sets it
+with A.app.app_context(): A.x("UPDATE items SET base_cents=NULL WHERE invoice_id=?", (L5_,)); A.x("UPDATE invoices SET card_cost=NULL WHERE id=?", (L5_,)); ol_ = row(L5_)["total_cents"]
+assert 'name="item_price" value="100.00"' in get(f"/invoices/{L5_}/edit"); sedit(L5_, item_desc=["Session"], item_qty=["1"], item_price=["100"], item_taxable=["1"], ship_form=""); assert row(L5_)["total_cents"] == ol_
+with A.app.app_context(): A.x("UPDATE invoices SET card_cost='3' WHERE id=?", (L5_,)); A.x("UPDATE items SET base_cents=NULL WHERE invoice_id=?", (L5_,))
+assert 'id="card_cost" value="0"' in get(f"/invoices/{L5_}/edit")                                            # edited by an older version: never added to a final price
+for bad in ("-1", "21", "lots", "2.755", "NaN"):
+    assert "Card cost" in post("/settings", dict(base, card_cost=bad), code=400).get_data(as_text=True)
+    assert "Card cost" in ship_invoice(code=400, ship_form="", card_cost=bad)
+post("/settings", dict(base, card_cost="3", helcim_fee="on")); assert "as well as the card cost" in get("/settings")
+# paying by e-Transfer: exactly the typed price, whatever is on the invoice
+post("/settings", dict(base, card_cost="3"))
+for lines_, extra_ in (((("A", "1", "300", "1"),), {}), ((("A", "2", "33.33", "1"), ("B", "1.5", "20", "0"), ("Deposit", "1", "-50", "1")), {}), ((("A", "3", "19.99", "1"),), {"discount": "5"}),
+                       ((("A", "1", "80", "1"),), dict(on, ship_cost="15")), ((("A", "7", "0.33", "1"), ("B", "1", "1234.56", "1")), dict(on, ship_cost="9.99", discount="100", tax_rate="5"))):
+    f_ = {"ship_form": ""}; f_.update(extra_)
+    raised_i = ship_invoice(items=lines_, **f_); plain_i = ship_invoice(items=lines_, **dict(f_, card_cost="0"))
+    for i_ in (raised_i, plain_i): post(f"/invoices/{i_}/status", {"action": "sent"})
+    assert offer_of(raised_i)[1] == row(plain_i)["total_cents"] < row(raised_i)["total_cents"] and offer_of(plain_i) == (0, row(plain_i)["total_cents"]), lines_
+def tax_in(i):
+    with A.app.app_context(): o_ = A.etransfer_offer(A.q("SELECT * FROM invoices WHERE id=?", (i,), one=True)); return o_["tax"]
+def hst_net():
+    with A.app.test_request_context():
+        rd_ = A.report_data(A.today() - _dt.timedelta(days=400), A.today() + _dt.timedelta(days=400)); return sum(c_ - k_ for n_, rate_, c_, k_ in rd_["taxes"])
+def cc_invoice(**f): i_ = ship_invoice(items=(("Session", "1", "300", "1"),), **dict({"ship_form": ""}, **f)); post(f"/invoices/{i_}/status", {"action": "sent"}); return i_
+h0_ = hst_net(); P3 = cc_invoice(); assert hst_net() - h0_ == 4017 and tax_in(P3) == 117
+r_ = payit(P3, "339.00"); assert (r_["status"], r_["paid_cents"], r_["credit_cents"]) == ("paid", 33900, 1017) and hst_net() - h0_ == 3900        # HST on 300.00, as collected
+assert "e-Transfer discount (HST $1.17 incl.)" in page_of(P3) and ("e-Transfer discount (HST $1.17 incl.)", "-$10.17", "") in pdf_of(f"/i/{row(P3)['token']}/pdf", anon)[0]["totals"]
+with A.app.app_context(): pid_ = A.q("SELECT id FROM payments WHERE invoice_id=?", (P3,), one=True)["id"]
+post(f"/invoices/{P3}/payments/{pid_}/delete", {}); assert row(P3)["status"] == "sent" and offer_of(P3) == (1017, 33900) and hst_net() - h0_ == 4017          # removed: as if it never came
+payit(P3, "339.00"); refund(P3, "169.50"); assert hst_net() - h0_ == 1950; refund(P3, "169.50"); assert hst_net() - h0_ == 0 and bal(P3) == 0                 # half back, then all of it
+with A.app.app_context(): rid_ = A.q("SELECT id FROM refunds WHERE invoice_id=? ORDER BY id DESC", (P3,), one=True)["id"]
+post(f"/invoices/{P3}/refund/{rid_}/delete", {}); assert hst_net() - h0_ == 1950
+post(f"/invoices/{P3}/status", {"action": "void"})
+# by card: the full amount; then the rest by e-Transfer in proportion; not when it's short; other methods pay the card price
+h0_ = hst_net(); P4 = cc_invoice(); payit(P4, "349.17", "Helcim (card)"); assert row(P4)["status"] == "paid" and row(P4)["credit_cents"] == 0 and hst_net() - h0_ == 4017
+P5 = cc_invoice(); payit(P5, "174.59", "Cash"); assert offer_of(P5) == (508, 16950) and tax_in(P5) == 58; r_ = payit(P5, "169.50"); assert r_["status"] == "paid" and r_["credit_cents"] == 508
+assert payit(cc_invoice(), "338.99")["status"] == "partial" and payit(cc_invoice(), "339.00", "Cash")["status"] == "partial"
+r_ = payit(cc_invoice(), "344.00"); assert (r_["status"], r_["credit_cents"]) == ("paid", 517)                         # sent a bit more than asked
+# an extra discount comes on top, off the typed price, and leaves its tax alone
+P6 = cc_invoice(etransfer_discount="2"); assert offer_of(P6) == (1617, 33300) and tax_in(P6) == 117
+assert 'id="etransfer_discount" value="2"' in get(f"/invoices/{P6}/edit") and "2% extra off by e-Transfer" in get(f"/invoices/{P6}/edit")
+with A.app.app_context(): A.save_settings({"etransfer_enabled": "0"})
+assert offer_of(P6) == (0, 34917)
+with A.app.app_context(): A.save_settings({"etransfer_enabled": "1"})
+# monthly billing: new ones start from Settings, each invoice gets it once, the form shows what was typed
+post("/settings", dict(base, card_cost="3"))
+with A.app.app_context(): cid_ = A.q("SELECT id FROM clients WHERE email<>'' LIMIT 1", one=True)["id"]
+day1_ = A.today().replace(day=1)
+pf_ = {"client_id": str(cid_), "start_date": day1_.isoformat(), "tax_name": "HST", "tax_rate": "13", "item_desc": ["Advertising"], "item_qty": ["1"], "item_price": ["200"], "item_taxable": ["1"], "card_cost": "3"}
+assert 'id="card_cost" value="3"' in get("/billing/new") and 'id="etransfer_discount"' not in get("/billing/new")
+B1_ = int(post("/billing/new", pf_).headers["Location"].split("/")[-1])
+def plan_inv():
+    with A.app.app_context(): return [dict(r_) for r_ in A.q("SELECT * FROM invoices WHERE recurring_id=? ORDER BY period_start", (B1_,))]
+def run_month(n_):
+    d_m = day1_
+    for _ in range(n_): d_m = (d_m + _dt.timedelta(days=32)).replace(day=1)
+    with A.app.test_request_context(): A.run_billing(d_m)
+assert [v_["total_cents"] for v_ in plan_inv()] == [23278] and plan_inv()[0]["card_cost"] == "3" and plan_inv()[0]["etransfer_discount"] == "0" and offer_of(plan_inv()[0]["id"]) == (678, 22600)   # 206.00 + 13%, and 200.00 + 13% by e-Transfer
+run_month(1); run_month(2); assert [v_["total_cents"] for v_ in plan_inv()] == [23278] * 3                          # never compounds
+assert 'name="item_price" value="200.00"' in get(f"/billing/{B1_}/edit") and "$206.00" in get(f"/billing/{B1_}") and "$232.78" in get(f"/billing/{B1_}") and "Prices include the 3% card cost" in get(f"/billing/{B1_}")
+post(f"/billing/{B1_}/edit", pf_); run_month(3); assert plan_inv()[-1]["total_cents"] == 23278
+post("/settings", dict(base, card_cost="10", etransfer_discount="10")); run_month(4); assert plan_inv()[-1]["total_cents"] == 23278 and plan_inv()[-1]["etransfer_discount"] == "0"      # agreed prices stay
+post(f"/billing/{B1_}/edit", {k_: v_ for k_, v_ in pf_.items() if k_ not in ("card_cost", "etransfer_discount")}); run_month(5); assert plan_inv()[-1]["total_cents"] == 23278
+post(f"/billing/{B1_}/edit", dict(pf_, card_cost="0", etransfer_discount="0")); run_month(6); assert plan_inv()[-1]["total_cents"] == 22600 and plan_inv()[-1]["etransfer_discount"] == "0"
+assert "Card cost" in post(f"/billing/{B1_}/edit", dict(pf_, card_cost="50"), code=400).get_data(as_text=True)
+post(f"/billing/{B1_}/status", {"action": "stop"}); post("/settings", base)
+with A.app.app_context():
+    for r_ in A.q("SELECT * FROM invoices"): assert r_["total_cents"] == r_["subtotal_cents"] - r_["discount_cents"] + r_["ship_cents"] + r_["tax_cents"], r_["number"]
+# upgrading: monthly billing already agreed keeps its prices and discount; 3% is set once, not on a new database, not with the convenience fee on
+with A.app.app_context():
+    A.x("ALTER TABLE recurring DROP COLUMN card_cost"); A.x("ALTER TABLE recurring DROP COLUMN etransfer_discount"); A.save_settings({"etransfer_discount": "2"})
+def boot(marker=None, **vals):
+    with A.app.app_context():
+        A.x("DELETE FROM settings WHERE key='prices_2026_12'"); A.save_settings(vals)
+    A.bootstrap()
+    with A.app.app_context(): g_ = {r_["key"]: r_["value"] for r_ in A.q("SELECT * FROM settings")}; return g_["card_cost"], g_["etransfer_discount"], g_["prices_2026_12"]
+assert boot(card_cost="0", etransfer_discount="2", helcim_fee="0") == ("3", "0", "set")
+with A.app.app_context(): assert {(r_["card_cost"], r_["etransfer_discount"]) for r_ in A.q("SELECT * FROM recurring")} == {("0", "2")}
+with A.app.app_context(): A.save_settings({"card_cost": "1", "etransfer_discount": "0"})
+A.bootstrap(); A.bootstrap()
+with A.app.app_context(): assert (A.settings()["card_cost"], A.settings()["etransfer_discount"]) == ("1", "0")                     # what Settings says afterwards stays
+assert boot(card_cost="0", etransfer_discount="0", helcim_fee="1") == ("0", "0", "skipped")
+con_ = _sq.connect(":memory:"); con_.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)"); A._set_prices_once(con_, new=True); assert dict(con_.execute("SELECT * FROM settings")) == {"prices_2026_12": "new"}
+with A.app.app_context(): A.save_settings({"card_cost": "0", "etransfer_discount": "0", "helcim_fee": "0"})
+print("CARD COST TESTS PASSED")

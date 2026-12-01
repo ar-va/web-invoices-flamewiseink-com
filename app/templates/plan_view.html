@@ -37,6 +37,8 @@
       <ul class="plain small">
         {% for it in items %}<li>{{ it.description }} · {{ it.qty|qty }} × {{ it.unit_cents|money }}{% if not it.taxable %} <span class="muted">(no {{ r.tax_name or 'tax' }})</span>{% endif %}</li>{% endfor %}
         {% if r.discount_cents %}<li>Discount −{{ r.discount_cents|money }}</li>{% endif %}
+        {% if r.card_cost and r.card_cost != '0' %}<li class="muted">Prices include the {{ r.card_cost }}% card cost. Clients who pay by e-Transfer pay without it</li>{% endif %}
+        {% if r.etransfer_discount and r.etransfer_discount != '0' %}<li class="muted">{{ r.etransfer_discount }}% extra off by e-Transfer</li>{% endif %}
         <li><strong>Total {{ plan_total(r)|money }}</strong> <span class="muted">incl. {{ r.tax_name or 'tax' }} {{ r.tax_rate|qty }}%</span></li>
       </ul>
     </div>

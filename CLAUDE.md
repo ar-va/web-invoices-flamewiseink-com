@@ -9,7 +9,7 @@ Flask + SQLite, runs on a Ugreen NAS via Portainer, public at https://invoices.f
 - Push to `main` deploys to production automatically (see "How updates ship"). Run all tests before pushing.
 - Never commit secrets. Passwords, the Helcim token and SMTP settings live in the app's Settings page (stored in the database on the NAS) or in Portainer environment variables.
 - Customer-facing copy says "Flame Wise Tattoo Collective", never "Flame Wise Ink".
-- Use the words in `GLOSSARY.md` (Invoice, Client, Shipping, e-Transfer discount, Payment, Refund, Credit note, Receipt, Bank payment on its way, Balance, Reminder, Monthly billing, Billing period, Shared, Saved item, roles).
+- Use the words in `GLOSSARY.md` (Invoice, Client, Shipping, Card cost, e-Transfer discount, Payment, Refund, Credit note, Receipt, Bank payment on its way, Balance, Reminder, Monthly billing, Billing period, Shared, Saved item, roles).
 - Tests must not depend on today's date (use `A.today()` / `A.now_iso()` in `tests/test_app.py`).
 - The Dockerfile copies `app/*.py`; any new Python module must live in `app/`.
 - Card-payment routes (`/i/<token>/helcim/*`) must always answer JSON and never use HTTP 502/504 (Cloudflare replaces those with its own page).
@@ -56,6 +56,7 @@ Only changes under `app/`, `tests/` or the workflow trigger a build. Roll back b
 - Bank payments on their way are in `pending_bank` (`app.py`): check `bank_pending()` before asking a client for money.
 - Totals: use `invoice_totals()` for invoices (includes shipping), `compute_totals()` only for monthly billing, which has none.
 - Balance: always `L.balance()` (total − credit notes − (payments − refunds) − `credit_cents`, the e-Transfer discount given); `OWED_SQL` is the same sum in SQL. `etransfer_offer(inv)` gives what an e-Transfer would cost. Never store a discount as a payment.
+- Card cost: `raised()` in `app.py`, the same sum in `recalc()` in `app.js`. `items.base_cents` is what staff typed (NULL: same as `unit_cents`), `items.unit_cents` what the client sees; forms always show the base, so it's never added twice. `recurring_items.unit_cents` is the base and `plan_items()` adds it. Fixed on each invoice (`card_cost`) and each monthly billing. `etransfer_offer()` takes it off again, tax included; `payments.discount_tax_cents` is the tax part, credited in Reports. Don't combine it with `helcim_fee`: card clients would pay both.
 - Browser tab icon: always the regular two-color mark on a white background (`app/static/icons/`), never recolored or cropped. `/favicon.ico` covers tabs that aren't pages (PDFs).
 - Logo files: `app/static/logo/` (`mark.svg`, `flame-wise.svg` with its text as outlines, `share.png` for link previews). The log-in page, client page and link preview use these; the header, invoice, PDF and emails use the logo uploaded in Settings. Link previews (`og:` tags in `base.html`) never name a client, number or amount.
 - Client page: the invoice is open in the HTML, phones fold it, printing opens it. The check mark on the Paid page plays once (`?paid=1`, removed from the address by `app.js`). Copy buttons copy `data-value` (the amount without `$`).

@@ -13,6 +13,7 @@
     <a class="back" href="{{ url_for('dashboard') }}">← Invoices</a>
     <h1>{{ inv.number }} <span class="badge {{ st }}">{{ st|status_label }}</span>{% if inv.refunded_cents %} <span class="badge void">{{ 'Refunded' if doc_state(inv) == 'refunded' else 'Partly refunded' }}</span>{% endif %}</h1>
     <div class="muted">{% if not sees_all() and inv.created_by != current_user().id %}<span class="badge sent">shared with you</span> · {% endif %}{% if inv.recurring_id %}<a href="{{ url_for('plan_view', rid=inv.recurring_id) }}">Monthly billing</a> · {% endif %}{{ inv.client_name }}{% if balance != inv.total_cents or inv.status == 'void' %} · {{ inv.total_cents|money }}{% endif %}{% if balance > 0 and inv.status != 'void' %} · <strong class="{{ 'danger' if late }}">{{ balance|money }} {{ ('owed, ' ~ due_words(inv)) if due_words(inv) else 'due' }}</strong>{% endif %}</div>
+    {% if inv.card_cost and inv.card_cost != '0' %}<div class="small muted">Prices include the {{ inv.card_cost }}% card cost{% if offer.discount %}. By e-Transfer: {{ offer.due|money }}{% endif %}</div>{% endif %}
   </div>
   <div class="btn-row">
     {% if 'edit' in acts %}<a class="btn ghost" href="{{ url_for('invoice_edit', iid=inv.id) }}">Edit</a>{% endif %}

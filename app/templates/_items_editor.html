@@ -27,6 +27,7 @@
   {% else %}
   <p class="small muted">Tip: add items you use often on the <a href="{{ url_for('catalog_page') }}" target="_blank" rel="noopener">Saved items</a> page to pick them here.</p>
   {% endif %}
+  <p class="small muted" id="t-raise-hint" hidden></p>
   <table class="items-edit">
     <thead><tr><th scope="col">Description</th><th scope="col" class="w-qty">Qty</th><th scope="col" class="w-price">Price</th>{% if show_shipping %}<th scope="col" class="w-ship ship-cell" {% if not per_item %}hidden{% endif %}>Shipping each</th>{% endif %}<th scope="col" class="w-tax">Tax</th><th scope="col" class="w-amt r">Amount</th><th scope="col" class="w-x"><span class="sr-only">Remove</span></th></tr></thead>
     <tbody id="items" tabindex="-1">
@@ -39,10 +40,12 @@
 
   <div class="totals-edit">
     <div><span>Subtotal</span><span id="t-sub">$0.00</span></div>
+    <div id="t-raise-row" class="muted" hidden><span id="t-raise-label"></span><span id="t-raise"></span></div>
     <div><label for="discount" style="margin:0;font-weight:400">Discount $</label><input name="discount" value="{{ editor_discount or '' }}" inputmode="decimal" placeholder="0.00" id="discount"></div>
     {% if show_shipping %}<div id="t-ship-row" {% if not inv.ship %}hidden{% endif %}><span>Shipping</span><span id="t-ship">$0.00</span></div>{% endif %}
     <div><span id="t-tax-label">Tax</span><span id="t-tax">$0.00</span></div>
     <div class="grand"><span>Total</span><span id="t-total">$0.00</span></div>
+    <div id="t-et-row" class="save" hidden><span>By e-Transfer</span><span id="t-et">$0.00</span></div>
   </div>
 </section>
 

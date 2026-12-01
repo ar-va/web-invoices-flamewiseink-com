@@ -60,12 +60,12 @@
     {% if inv.ship %}<div><span>Shipping{% if not inv.ship_taxable and inv.tax_cents %} <span class="muted small">(no {{ inv.tax_name or 'tax' }})</span>{% endif %}</span><span>{{ inv.ship_cents|money }}</span></div>{% endif %}
     {% if inv.tax_cents or inv.tax_rate|float > 0 %}<div><span>{{ inv.tax_name or 'Tax' }} ({{ inv.tax_rate|qty }}%)</span><span>{{ inv.tax_cents|money }}</span></div>{% endif %}
     <div class="grand"><span>Total {{ s.currency }}</span><span>{{ inv.total_cents|money }}</span></div>
-    {% for p in payments %}<div class="muted"><span>Paid {{ p.paid_on|datefmt }} · {{ p.method }}</span><span>-{{ p.amount_cents|money }}</span></div>{% if p.discount_cents %}<div class="muted"><span>e-Transfer discount</span><span>-{{ p.discount_cents|money }}</span></div>{% endif %}{% endfor %}
+    {% for p in payments %}<div class="muted"><span>Paid {{ p.paid_on|datefmt }} · {{ p.method }}</span><span>-{{ p.amount_cents|money }}</span></div>{% if p.discount_cents %}<div class="muted"><span>e-Transfer discount{% if p.discount_tax_cents %} ({{ inv.tax_name or 'Tax' }} {{ p.discount_tax_cents|money }} incl.){% endif %}</span><span>-{{ p.discount_cents|money }}</span></div>{% endif %}{% endfor %}
     {% for r in refunds_of(inv) %}<div class="muted"><span>Refunded {{ r.refunded_on|datefmt }} · {{ r.method }}</span><span>{{ (r.amount_cents + r.discount_back_cents)|money }}</span></div>{% endfor %}
     {% for c in credits_of(inv) %}<div class="muted"><span>{% if public %}<a href="{{ url_for('public_credit_pdf', token=inv.token, cid=c.id) }}">Credit note {{ c.number }}</a>{% else %}Credit note {{ c.number }}{% endif %}</span><span>-{{ c.amount_cents|money }}</span></div>{% endfor %}
     {% if payments or inv.credited_cents %}<div class="grand"><span>Balance due</span><span>{{ balance|money }}</span></div>{% endif %}
     {% set offer = etransfer_offer(inv) %}
-    {% if offer.discount and inv.status != 'void' and not bank_pending %}<div class="save"><span>By e-Transfer (save {{ offer.discount|money }})</span><span>{{ offer.due|money }}</span></div>{% endif %}
+    {% if offer.discount and inv.status != 'void' and not bank_pending %}<div class="save"><span>By e-Transfer (save {{ offer.discount|money }}{% if offer.tax %}, {{ inv.tax_name or 'Tax' }} incl.{% endif %})</span><span>{{ offer.due|money }}</span></div>{% endif %}
   </div>
 
   {% if balance > 0 and not bank_pending and inv.status != 'void' and (s.etransfer_enabled == '1' or helcim_ready()) %}

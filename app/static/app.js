@@ -111,14 +111,19 @@ function initInvoiceForm() {
     recalc();
   }
   function recalc() {
-    let sub = 0, taxable = 0;
+    let sub = 0, taxable = 0, baseSub = 0, baseTaxable = 0;      // with the Card cost, and as typed
+    // the same sum as raised() in app.py: whole numbers, so halves round the same way
+    const incEl = document.getElementById('card_cost'), inc = Math.max(0, Math.round(num(incEl && incEl.value) * 100));
+    const raise = cents => (cents > 0 ? Math.round(cents * (10000 + inc) / 10000) : cents);
     tbody.querySelectorAll('.item-row').forEach(tr => {
       const q = tr.querySelector('input[name=item_qty]').value.trim() === '' ? 1 : num(tr.querySelector('input[name=item_qty]').value);
-      const amt = Math.round(q * Math.round(num(tr.querySelector('input[name=item_price]').value) * 100));
+      const base = Math.round(num(tr.querySelector('input[name=item_price]').value) * 100), unit = raise(base);
+      const amt = Math.round(q * unit), own = Math.round(q * base);
       tr.querySelector('.amt').textContent = fmtMoney(amt);
-      sub += amt; if (tr.querySelector('.tax-box').checked) taxable += amt;
+      sub += amt; baseSub += own;
+      if (tr.querySelector('.tax-box').checked) { taxable += amt; baseTaxable += own; }
     });
-    const disc = Math.min(Math.max(0, Math.round(num(document.getElementById('discount').value) * 100)), sub);
+    const typed = Math.round(num(document.getElementById('discount').value) * 100), disc = Math.max(0, Math.min(typed, sub));
     const rate = num(document.getElementById('tax_rate').value);
     const shipOn = document.getElementById('ship');            // not on the monthly billing form
     const perItem = shipOn && document.querySelector('input[name=ship_mode][value=items]').checked;
@@ -128,9 +133,17 @@ function initInvoiceForm() {
         const qv = tr.querySelector('input[name=item_qty]').value.trim();
         return sum + Math.round((qv === '' ? 1 : num(qv)) * Math.max(0, Math.round(num(tr.querySelector('input[name=item_ship]').value) * 100)));
       }, 0);
-    const taxableAfter = (sub ? taxable - disc * taxable / sub : 0) + (ship && document.getElementById('ship_taxable').checked ? ship : 0);
-    const tax = Math.round(taxableAfter * rate / 100);
+    const taxShip = ship && document.getElementById('ship_taxable').checked ? ship : 0;
+    const taxFor = (s, t, d) => Math.round(((s ? t - d * t / s : 0) + taxShip) * rate / 100);
+    const tax = taxFor(sub, taxable, disc), baseDisc = Math.max(0, Math.min(typed, baseSub));
+    const byTransfer = baseSub - baseDisc + ship + taxFor(baseSub, baseTaxable, baseDisc);
     document.getElementById('t-sub').textContent = fmtMoney(sub);
+    const pct = inc / 100;
+    ['t-raise-row', 't-raise-hint', 't-et-row'].forEach(id => { document.getElementById(id).hidden = !inc; });
+    document.getElementById('t-raise-label').textContent = 'Includes the ' + pct + '% card cost';
+    document.getElementById('t-raise').textContent = fmtMoney(sub - baseSub);
+    document.getElementById('t-et').textContent = fmtMoney(byTransfer);
+    document.getElementById('t-raise-hint').textContent = 'Type your own prices. Clients see them with the ' + pct + '% card cost ($' + (raise(10000) / 100).toFixed(2) + ' for $100.00) and pay without it by e-Transfer.';
     document.getElementById('t-tax').textContent = fmtMoney(tax);
     document.getElementById('t-tax-label').textContent = (document.getElementById('tax_name').value || 'Tax') + ' (' + rate + '%)';
     if (shipOn) {
@@ -152,7 +165,7 @@ function initInvoiceForm() {
     if (o && o.dataset.desc !== undefined) addRow({ desc: o.dataset.desc, qty: o.dataset.qty, price: o.dataset.price, taxable: o.dataset.taxable, ship: o.dataset.ship });
     saved.value = '';
   });
-  ['discount', 'tax_rate', 'tax_name'].forEach(id => document.getElementById(id).addEventListener('input', recalc));
+  ['discount', 'tax_rate', 'tax_name', 'card_cost'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', recalc); });
   document.querySelectorAll('input[name=ship_mode]').forEach(el => el.addEventListener('input', recalc));
   ['ship', 'ship_cost', 'ship_taxable'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', recalc); });
 

@@ -257,6 +257,7 @@ tr.inactive td { background: #faf9f8; }
 .totals-edit { margin: 1.1rem 0 0 auto; max-width: 340px; }
 .totals-edit > div { display: flex; justify-content: space-between; align-items: center; padding: .35rem 0; gap: 1rem; font-variant-numeric: tabular-nums; }
 .totals-edit input { width: 130px; margin: 0; text-align: right; }
+.totals-edit .save { color: var(--ok); font-weight: 600; }
 .totals-edit .grand { border-top: 2px solid var(--ink); font-weight: 700; font-size: 1.3rem; margin-top: .4rem; padding-top: .6rem; }
 .ship-editor { border-top: 1px solid var(--line); margin: 1.1rem 0 0; padding-top: 1rem; }
 .ship-fields { margin-top: .6rem; }

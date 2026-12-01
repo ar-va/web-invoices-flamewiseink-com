@@ -105,7 +105,7 @@ def make(d):
             tstyle.append(("LINEABOVE", (0, n), (-1, n), 1.2, INK))
         else:
             trows.append([P(k, green), P(v, green_r)] if kind == "save" else [P(k), P(v, right)])
-    story.append(KeepTogether(Table(trows, colWidths=[52 * mm, 32 * mm], hAlign="RIGHT", style=tstyle)))
+    story.append(KeepTogether(Table(trows, colWidths=[68 * mm, 32 * mm], hAlign="RIGHT", style=tstyle)))
     for head, body in d["sections"]:
         if body:
             part = ([P(head.upper(), label)] if head else []) + [P(body)]

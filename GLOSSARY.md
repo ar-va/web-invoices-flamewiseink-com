@@ -48,8 +48,12 @@ _Avoid_: Notification, nudge, dunning, chaser
 The Reminders set in Settings (off until an Admin turns them on). Every Invoice follows them, including Monthly billing Invoices, unless it has its own.
 _Avoid_: Reminder template, schedule
 
+**Card cost**:
+What card payments cost the studio, as a percentage included in every Line item's unit price. Fixed when the Invoice or Monthly billing is made. Clients see the price with it, not a separate line, and pay without it by e-Transfer. Shipping and lines at $0 or less (deposits, credits) don't include it.
+_Avoid_: Markup, price increase, surcharge, card fee
+
 **e-Transfer discount**:
-An optional percentage off the price before tax when a Client pays the rest of an Invoice by e-Transfer. Fixed when the Invoice is made. It settles the Invoice but isn't a Payment: no money was received for it. The tax stays as invoiced.
+What a Client saves by paying the rest of an Invoice by e-Transfer: the Card cost and the tax on it, plus an optional extra percentage off the price before tax. It settles the Invoice but isn't a Payment: no money was received for it. The tax inside it is credited in Reports on the day of the Payment; the extra percentage leaves the tax as invoiced.
 _Avoid_: Cash discount, rebate, credit
 
 **Convenience fee**:
