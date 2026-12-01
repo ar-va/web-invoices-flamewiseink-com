@@ -32,6 +32,7 @@ jobs:
           python -I -m unittest discover -s tests -p "test_backup.py"
           python -I -m unittest discover -s tests -p "test_reminders.py"
           python -I -m unittest discover -s tests -p "test_reports.py"
+          python -I -m unittest discover -s tests -p "test_addresses.py"
           python -I tests/test_app.py "$PWD/app" "$RUNNER_TEMP"
 
       - name: Image name and tag

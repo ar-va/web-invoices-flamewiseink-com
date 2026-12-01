@@ -31,6 +31,7 @@ from flask import (Flask, Response, abort, flash, g, jsonify, redirect,
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
+import addresses as AD
 import backup as K
 import billing as B
 import colors as C
@@ -310,13 +311,14 @@ def bootstrap():
     for col in ("etransfer_email TEXT", "client_id INTEGER", "recurring_id INTEGER", "period_start TEXT",
                 "reminders TEXT", "ship INTEGER NOT NULL DEFAULT 0", "ship_method TEXT",
                 "ship_cents INTEGER NOT NULL DEFAULT 0", "ship_taxable INTEGER NOT NULL DEFAULT 1", "ship_to TEXT",
-                "ship_tracking TEXT", "ship_mode TEXT", "etransfer_discount TEXT", "card_cost TEXT",
+                "ship_tracking TEXT", "ship_mode TEXT", "etransfer_discount TEXT", "card_cost TEXT", "client_address_parts TEXT",
                 "credit_cents INTEGER NOT NULL DEFAULT 0", "refunded_cents INTEGER NOT NULL DEFAULT 0",
                 "credited_cents INTEGER NOT NULL DEFAULT 0"):
         if col.split()[0] not in cols:
             con.execute(f"ALTER TABLE invoices ADD COLUMN {col}")
     for table, name, col in (("items", "ship_cents", "INTEGER NOT NULL DEFAULT 0"),
                              ("catalog", "ship_cents", "INTEGER NOT NULL DEFAULT 0"),
+                             ("clients", "address_parts", "TEXT"),        # its fields (addresses.py); NULL: only the text in address
                              ("items", "base_cents", "INTEGER"),          # the price before the Card cost; NULL: the same
                              ("payments", "discount_cents", "INTEGER NOT NULL DEFAULT 0"), ("payments", "receipt", "TEXT"),
                              ("payments", "discount_tax_cents", "INTEGER NOT NULL DEFAULT 0"),          # the tax inside the discount
@@ -1026,7 +1028,8 @@ def _is_number(v):
 app.jinja_env.globals["tax_number_missing"] = tax_number_missing
 
 # Which field a form error is about, so the error summary can link to it
-ERROR_FIELDS = (("Client name", "client_name"), ("Client email", "client_email"), ("Issue date", "issue_date"),
+ERROR_FIELDS = (("Client name", "client_name"), ("Client email", "client_email"), ("Postal code", "addr_postal"), ("Country", "addr_country"),
+                ("Province or territory", "addr_region"), ("State", "addr_region"), ("Prefecture", "addr_region"), ("Emirate", "addr_region"), ("Area", "addr_region"), ("Issue date", "issue_date"),
                 ("Due date", "due_date"), ("Line ", "items"), ("Add at least one line", "items"), ("Discount", "discount"),
                 ("Shipping cost", "ship_cost"), ("Reminder", "reminders"), ("Use at most", "reminders"),
                 ("e-Transfer discount", "etransfer_discount"), ("Card cost", "card_cost"), ("Tax rate", "tax_rate"), ("tax rate", "tax_rate"),
@@ -1039,6 +1042,7 @@ def error_field(message):
 
 
 app.jinja_env.globals["error_field"] = error_field
+app.jinja_env.globals.update(address_format=AD.format_of, address_formats=AD.formats_for_page, country_list=AD.country_list, home_country=AD.HOME)
 
 
 # --------------------------------------------------------------------------
@@ -1046,8 +1050,26 @@ app.jinja_env.globals["error_field"] = error_field
 # --------------------------------------------------------------------------
 
 
-def parse_invoice_form(form, keep_increase="0"):
-    """keep_increase: the Card cost to use when the form has no field for it."""
+def address_from(form, *known):
+    """(text, fields as JSON, fields, errors) from the address part of a form.
+
+    known: (text, JSON) already saved. An address nobody changed keeps its text exactly, even if we'd write it differently.
+    """
+    typed = {k: form.get(f"addr_{k}", "") for k in ("country", *AD.FIELDS)}
+    parts, errors = AD.clean(typed)
+    for text, saved in known:
+        if AD.clean(AD.load(saved, text))[0] == parts and (text or AD.is_blank(parts)):
+            return text or "", saved, parts, errors
+    return AD.compose(parts), AD.dump(parts), (dict(typed, country=parts["country"]) if errors else parts), errors
+
+
+def saved_addresses(name):
+    """What the client list has for this name."""
+    return [(r["address"], r["address_parts"]) for r in q("SELECT address, address_parts FROM clients WHERE name=? COLLATE NOCASE", (name,))]
+
+
+def parse_invoice_form(form, keep_increase="0", old=None):
+    """keep_increase: the Card cost to use when the form has no field for it. old: the invoice being edited."""
     errors = []
     data = {
         "client_name": form.get("client_name", "").strip(),
@@ -1064,6 +1086,11 @@ def parse_invoice_form(form, keep_increase="0"):
         "discount": form.get("discount", "").strip(),
         "etransfer_email": "",
     }
+    data["client_address_parts"] = None
+    if "addr_country" in form:
+        known = ([(old["client_address"], old["client_address_parts"])] if old else []) + saved_addresses(data["client_name"])
+        data["client_address"], data["client_address_parts"], data["addr"], addr_errors = address_from(form, *known)
+        errors += addr_errors
     data["etransfer_email"], data["etransfer_is_new"] = chosen_etransfer(form)
     if data["etransfer_is_new"] and not data["etransfer_email"]:
         errors.append("Type the new e-Transfer email, or pick one from the list.")
@@ -1221,7 +1248,7 @@ def parse_items(form, increase="0"):
 def client_map():
     """Shared client list for prefilling: name -> contact details."""
     return {r["name"]: {"id": r["id"], "email": r["email"] or "", "phone": r["phone"] or "",
-                        "address": r["address"] or ""}
+                        "address": r["address"] or "", "parts": AD.load(r["address_parts"], r["address"])}
             for r in q("SELECT * FROM clients ORDER BY name COLLATE NOCASE LIMIT 5000")}
 
 
@@ -1232,7 +1259,8 @@ def catalog_items():
 def _form_context(inv, items, is_new):
     offsets, default_on = default_reminders()
     own = R.load(inv["reminders"] if "reminders" in inv else None)
-    return dict(inv=inv, items=items, is_new=is_new, clients=client_map(), catalog=catalog_items(),
+    addr = inv.get("addr") or AD.load(inv.get("client_address_parts"), inv.get("client_address"))
+    return dict(inv=inv, items=items, is_new=is_new, clients=client_map(), catalog=catalog_items(), addr=addr,
                 rem_mode="default" if own is None else ("custom" if own else "none"), rem_rows=own or offsets,
                 rem_default=R.describe(offsets), rem_default_on=default_on)
 
@@ -1258,6 +1286,7 @@ def invoice_new():
     inv = {
         "client_name": c["name"] if c else "", "client_email": (c["email"] if c else "") or "",
         "client_phone": (c["phone"] if c else "") or "", "client_address": (c["address"] if c else "") or "",
+        "client_address_parts": c["address_parts"] if c else None,
         "issue_date": day.isoformat(),
         "due_date": (day + timedelta(days=int(s["default_due_days"] or 0))).isoformat(),
         "tax_name": s["tax_name"], "tax_rate": s["tax_rate"], "notes": s["default_notes"], "terms": s["default_terms"],
@@ -1287,7 +1316,7 @@ def invoice_edit(iid):
     except L.LifecycleError as e:
         return refuse(iid, e)
     if request.method == "POST":
-        data, items, errors = parse_invoice_form(request.form, inv["card_cost"])
+        data, items, errors = parse_invoice_form(request.form, inv["card_cost"], inv)
         if not data["reminders_given"]:
             data["reminders"] = inv["reminders"]
         if not data["ship_given"]:
@@ -1348,9 +1377,9 @@ def _client_id_for(con, data, user_id):
         return row[0]
     if data.get("save_client"):
         ts = now_iso()
-        cur = con.execute("INSERT INTO clients(name,email,phone,address,created_by,created_at,updated_at) "
-                          "VALUES(?,?,?,?,?,?,?)", (data["client_name"], data["client_email"], data["client_phone"],
-                                                    data["client_address"], user_id, ts, ts))
+        cur = con.execute("INSERT INTO clients(name,email,phone,address,address_parts,created_by,created_at,updated_at) "
+                          "VALUES(?,?,?,?,?,?,?,?)", (data["client_name"], data["client_email"], data["client_phone"],
+                                                      data["client_address"], data.get("client_address_parts"), user_id, ts, ts))
         return cur.lastrowid
     return None
 
@@ -1381,8 +1410,8 @@ def _insert_invoice(con, data, items, owner_id, status, created_event, recurring
 
 def _save_shipping(con, iid, data):
     s_ = shipping_of(data)
-    con.execute("UPDATE invoices SET " + ",".join(f"{k}=?" for k in SHIP_FIELDS) + ", etransfer_discount=?, card_cost=? WHERE id=?",
-                [s_[k] for k in SHIP_FIELDS] + [data.get("etransfer_discount"), data.get("card_cost"), iid])
+    con.execute("UPDATE invoices SET " + ",".join(f"{k}=?" for k in SHIP_FIELDS) + ", etransfer_discount=?, card_cost=?, client_address_parts=? WHERE id=?",
+                [s_[k] for k in SHIP_FIELDS] + [data.get("etransfer_discount"), data.get("card_cost"), data.get("client_address_parts"), iid])
 
 
 def _insert_items(con, table, key, owner_id, items, with_amount):
@@ -1605,7 +1634,7 @@ def invoice_duplicate(iid):
     day = today()
     data = {k: inv[k] for k in ("client_name", "client_email", "client_phone", "client_address", "tax_name",
                                  "tax_rate", "notes", "terms", "etransfer_email", "reminders", "etransfer_discount",
-                                 "card_cost")}
+                                 "card_cost", "client_address_parts")}
     data.update(issue_date=day.isoformat(),
                 due_date=(day + timedelta(days=int(s["default_due_days"] or 0))).isoformat(),
                 discount_cents=inv["discount_cents"], number="", save_client=False)
@@ -2766,9 +2795,13 @@ def _txn_mismatch(txn, charged_cents, sess):
 # --------------------------------------------------------------------------
 
 
-def _client_form(form):
+def _client_form(form, old=None):
     data = {k: form.get(k, "").strip() for k in ("name", "email", "phone", "address", "notes")}
     errors = []
+    data["address_parts"] = None
+    if "addr_country" in form:
+        data["address"], data["address_parts"], data["addr"], errors = address_from(
+            form, *([(old["address"], old["address_parts"])] if old else []))
     if not data["name"]:
         errors.append("Client name is required.")
     if data["email"] and not EMAIL_RE.match(data["email"]):
@@ -2783,16 +2816,15 @@ def clients_page():
         data, errors = _client_form(request.form)
         if not errors and q("SELECT 1 FROM clients WHERE name=? COLLATE NOCASE", (data["name"],), one=True):
             errors.append(f"{data['name']} is already in the client list.")
-        if errors:
-            for e in errors:
-                flash(e, "error")
-        else:
+        if not errors:
             ts = now_iso()
-            x("INSERT INTO clients(name,email,phone,address,notes,created_by,created_at,updated_at) "
-              "VALUES(?,?,?,?,?,?,?,?)", (data["name"], data["email"], data["phone"], data["address"], data["notes"],
-                                          current_user()["id"], ts, ts))
+            x("INSERT INTO clients(name,email,phone,address,address_parts,notes,created_by,created_at,updated_at) "
+              "VALUES(?,?,?,?,?,?,?,?,?)", (data["name"], data["email"], data["phone"], data["address"], data["address_parts"],
+                                            data["notes"], current_user()["id"], ts, ts))
             flash(f"{data['name']} added to clients.", "ok")
-        return redirect(url_for("clients_page"))
+            return redirect(url_for("clients_page"))
+        for e in errors:
+            flash(e, "error")
     search = request.args.get("q", "").strip()
     where, args = "", []
     if search:
@@ -2801,7 +2833,9 @@ def clients_page():
     rows = q(f"""SELECT c.*, (SELECT COUNT(*) FROM invoices i WHERE i.client_id=c.id) AS invoice_count,
                         (SELECT COUNT(*) FROM recurring r WHERE r.client_id=c.id AND r.status!='ended') AS plan_count
                  FROM clients c {where} ORDER BY c.name COLLATE NOCASE LIMIT 1000""", args)
-    return render_template("clients.html", clients=rows, search=search)
+    new = data if request.method == "POST" else {}
+    return render_template("clients.html", clients=rows, search=search, new=new,
+                           addr=new.get("addr") or AD.blank()), 400 if new else 200
 
 
 @app.route("/clients/<int:cid>/edit", methods=["GET", "POST"])
@@ -2811,18 +2845,18 @@ def client_edit(cid):
     if not c:
         abort(404)
     if request.method == "POST":
-        data, errors = _client_form(request.form)
+        data, errors = _client_form(request.form, c)
         if not errors and q("SELECT 1 FROM clients WHERE name=? COLLATE NOCASE AND id<>?", (data["name"], cid), one=True):
             errors.append(f"{data['name']} is already in the client list.")
         if errors:
             for e in errors:
                 flash(e, "error")
-            return render_template("client_edit.html", c=dict(c, **data)), 400
-        x("UPDATE clients SET name=?,email=?,phone=?,address=?,notes=?,updated_at=? WHERE id=?",
-          (data["name"], data["email"], data["phone"], data["address"], data["notes"], now_iso(), cid))
+            return render_template("client_edit.html", c=dict(c, **data), addr=data.get("addr") or AD.parse(data["address"])), 400
+        x("UPDATE clients SET name=?,email=?,phone=?,address=?,address_parts=?,notes=?,updated_at=? WHERE id=?",
+          (data["name"], data["email"], data["phone"], data["address"], data["address_parts"], data["notes"], now_iso(), cid))
         flash("Client saved. Existing invoices keep the details they were sent with.", "ok")
         return redirect(url_for("clients_page"))
-    return render_template("client_edit.html", c=c)
+    return render_template("client_edit.html", c=c, addr=AD.load(c["address_parts"], c["address"]))
 
 
 @app.post("/clients/<int:cid>/delete")
@@ -3163,7 +3197,7 @@ def _create_period_invoice(r, start):
     label = B.period_label(r["anchor_day"], start)
     items = [dict(it, description=f"{it['description']} ({label})") for it in plan_items(r["id"])]
     data = {"client_name": client["name"], "client_email": client["email"] or "", "client_phone": client["phone"] or "",
-            "client_address": client["address"] or "", "client_id": client["id"],
+            "client_address": client["address"] or "", "client_address_parts": client["address_parts"], "client_id": client["id"],
             "issue_date": start.isoformat(),
             "due_date": (start + timedelta(days=int(settings()["default_due_days"] or 0))).isoformat(),
             "tax_name": r["tax_name"], "tax_rate": r["tax_rate"], "discount_cents": r["discount_cents"],

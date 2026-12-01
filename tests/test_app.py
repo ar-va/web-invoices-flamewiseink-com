@@ -395,7 +395,7 @@ with A.app.app_context():
 # prefill from client page link
 assert 'value="mira@x.ca"' in get(f"/invoices/new?client_id={mira['id']}")
 # duplicates refused, Advertising can add but not edit
-post("/clients", {"name": "mira studio"})
+assert "is already in the client list" in (r_ := post("/clients", {"name": "mira studio", "phone": "416-555-0199"}, code=400).get_data(as_text=True)) and "416-555-0199" in r_   # what was typed stays
 with A.app.app_context():
     assert A.q("SELECT COUNT(*) n FROM clients WHERE name LIKE 'mira studio'", one=True)["n"] == 1
 t2 = csrf(ac.get("/clients").get_data(as_text=True))
@@ -2042,3 +2042,57 @@ with A.app.test_request_context():
 rp_ = get(f"/reports?from={(A.today() - _dt.timedelta(days=400)).isoformat()}&to={(A.today() + _dt.timedelta(days=400)).isoformat()}"); assert f"after credits</span><strong>{A.money(rd_['tax_net'])}</strong>" in rp_
 with A.app.app_context(): A.save_settings({"card_cost": "0"})
 print("REVIEW FIXES TESTS PASSED")
+
+# --- client addresses: fields that follow the country, and nothing already saved changes by itself ---
+def client_row(name):
+    with A.app.app_context(): r_ = A.q("SELECT * FROM clients WHERE name=?", (name,), one=True); return dict(r_) if r_ else None
+def fields_in(h_):
+    """What a browser would send back from the address part of this page, untouched."""
+    box_ = h_.split("data-address")[1].split("address-formats")[0]; out_ = {}
+    for m_ in re.finditer(r'<select name="(addr_\w+)".*?</select>', box_, re.S):
+        sel_ = re.search(r'<option value="([^"]*)" selected', m_[0]); out_[m_[1]] = _html.unescape(sel_[1]) if sel_ else ""
+    for m_ in re.finditer(r'<input name="(addr_\w+)"[^>]*? value="([^"]*)"', box_): out_[m_[1]] = _html.unescape(m_[2])
+    return out_
+import html as _html
+CA_ = {"addr_country": "CA", "addr_line1": "1 King St W", "addr_line2": "Unit 2", "addr_city": "Toronto", "addr_region": "ON", "addr_postal": "m5h1a1"}
+h_ = get("/clients"); assert 'name="addr_country"' in h_ and "Province or territory" in h_ and h_.count('<option value="ON"') == 1 and 'name="address"' not in h_
+assert re.findall(r'data-f="(\w+)"', h_) == ["line1", "line2", "city", "region", "postal"] and "Canada" in h_.split("addr_country")[2][:200]
+post("/clients", dict(CA_, name="Addy Ca", email="addy@x.ca")); r_ = client_row("Addy Ca")
+assert r_["address"] == "1 King St W\nUnit 2\nToronto, ON M5H 1A1" and json.loads(r_["address_parts"])["region"] == "ON"
+post("/clients", {"name": "Addy De", "addr_country": "DE", "addr_line1": "Invalidenstr. 1", "addr_postal": "10115", "addr_city": "Berlin", "addr_region": "ignored"})
+assert client_row("Addy De")["address"] == "Invalidenstr. 1\n10115 Berlin\nGermany"
+post("/clients", {"name": "Addy None", "addr_country": "US"}); assert (client_row("Addy None")["address"], client_row("Addy None")["address_parts"]) == ("", None)     # only a country: no address
+# a mistake: nothing saved, everything typed stays, the message points at the field
+h_ = post("/clients", dict(CA_, name="Addy Bad", email="bad@x.ca", addr_postal="12345"), code=400).get_data(as_text=True)
+assert client_row("Addy Bad") is None and "look right for Canada" in h_ and 'href="#addr_postal"' in h_ and 'value="Addy Bad"' in h_ and fields_in(h_)["addr_postal"] == "12345" and fields_in(h_)["addr_city"] == "Toronto" and fields_in(h_)["addr_region"] == "ON"
+assert "pick one from the list" in post("/clients", {"name": "Addy X", "addr_country": "ZZ", "addr_city": "Y"}, code=400).get_data(as_text=True)
+# editing: the fields come back, another country changes them
+cid_ = client_row("Addy Ca")["id"]; h_ = get(f"/clients/{cid_}/edit"); assert fields_in(h_) == dict(CA_, addr_postal="M5H 1A1")
+post(f"/clients/{cid_}/edit", dict({"name": "Addy Ca"}, addr_country="GB", addr_line1="10 Downing St", addr_city="London", addr_postal="sw1a2aa")); assert client_row("Addy Ca")["address"] == "10 Downing St\nLondon\nSW1A 2AA\nUnited Kingdom"
+h_ = get(f"/clients/{cid_}/edit"); assert "Postcode" in h_ and "Town or city" in h_ and re.findall(r'data-f="(\w+)" +>', h_) == ["line1", "line2", "city", "postal"] and fields_in(h_)["addr_country"] == "GB"
+post(f"/clients/{cid_}/edit", dict(CA_, name="Addy Ca"))
+# addresses saved as one text: shown in the fields, and never rewritten unless someone changes them
+for k_, text_ in enumerate(("219 Dufferin St, Unit 206B\nToronto, ON M6V 0B2", "Some place\nwith  odd,, lines\nand more", "1 King St W, Toronto, ON  m5h 1a1", "c/o Ann\nPO Box 7\n75001 Paris\nFrance", "X" * 250 + "\n" + "Y" * 250, "Tom & \"Jerry's\" <b>\nToronto")):
+    with A.app.app_context(): A.x("INSERT INTO clients(name,email,address,created_at,updated_at) VALUES(?,?,?,?,?)", (f"Old {k_}", "o@x.ca", text_, A.now_iso(), A.now_iso()))
+    oid_ = client_row(f"Old {k_}")["id"]; f_ = fields_in(get(f"/clients/{oid_}/edit")); assert f_["addr_line1"]
+    post(f"/clients/{oid_}/edit", dict(f_, name=f"Old {k_}", email="new@x.ca")); r_ = client_row(f"Old {k_}"); assert (r_["address"], r_["address_parts"], r_["email"]) == (text_, None, "new@x.ca"), text_
+    # on a new invoice for them too, and on editing it
+    f_ = fields_in(get(f"/invoices/new?client_id={oid_}")); i_ = ship_invoice(items=(("S", "1", "10", "1"),), **dict(f_, ship_form="", client_name=f"Old {k_}", client_address="")); assert row(i_)["client_address"] == text_
+    f_ = fields_in(get(f"/invoices/{i_}/edit")); sedit(i_, ship_form="", client_name=f"Old {k_}", **f_); assert row(i_)["client_address"] == text_
+    sedit(i_, ship_form="", client_name=f"Old {k_}", **dict(f_, addr_city="Ottawa")); assert "Ottawa" in row(i_)["client_address"] and row(i_)["client_address"] != text_ and ("XXXX" not in text_ or "X" * 250 in row(i_)["client_address"] and "Y" * 250 in row(i_)["client_address"])   # nothing is cut off
+# on invoices: typed there, saved with the new client, copied, printed
+i_ = ship_invoice(items=(("S", "1", "10", "1"),), **dict(CA_, ship_form="", client_name="Addy New", save_client="1", client_address="")); assert row(i_)["client_address"] == "1 King St W\nUnit 2\nToronto, ON M5H 1A1" == client_row("Addy New")["address"] and client_row("Addy New")["address_parts"]
+post(f"/invoices/{i_}/status", {"action": "sent"}); assert "1 King St W" in page_of(i_) and "Canada" not in page_of(i_).split("bill-to")[1][:400] and pdf_of(f"/i/{row(i_)['token']}/pdf", anon)[0]["bill_to"][1] == row(i_)["client_address"]
+cp_ = int(post(f"/invoices/{i_}/duplicate", {}).headers["Location"].split("/")[-2]); assert row(cp_)["client_address"] == row(i_)["client_address"] and row(cp_)["client_address_parts"] == row(i_)["client_address_parts"]
+h_ = ship_invoice(code=400, items=(("S", "1", "10", "1"),), **dict(CA_, addr_postal="nope", ship_form="", client_name="Addy New")); assert 'href="#addr_postal"' in h_ and re.search(r'class="plain-more address-fold" open', h_) and fields_in(h_)["addr_postal"] == "nope"
+cm_ = json.loads(re.search(r'id="clients-data"[^>]*>(.*?)</script>', get("/invoices/new"), re.S)[1]); assert cm_["Addy De"]["parts"] == {"country": "DE", "line1": "Invalidenstr. 1", "city": "Berlin", "postal": "10115"} and cm_["Old 0"]["parts"]["city"] == "Toronto"
+i_ = ship_invoice(items=(("S", "1", "10", "1"),), ship_form="", client_address="Plain text\nstill works"); assert row(i_)["client_address"] == "Plain text\nstill works"     # an older form, without the fields
+# monthly billing prints the client's text; a database from before gets the columns
+B2_ = int(post("/billing/new", {"client_id": str(client_row("Addy De")["id"]), "start_date": A.today().replace(day=1).isoformat(), "tax_name": "HST", "tax_rate": "13", "item_desc": ["Ads"], "item_qty": ["1"], "item_price": ["20"], "item_taxable": ["1"]}).headers["Location"].split("/")[-1])
+with A.app.app_context(): assert A.q("SELECT client_address FROM invoices WHERE recurring_id=?", (B2_,), one=True)["client_address"] == "Invalidenstr. 1\n10115 Berlin\nGermany"
+post(f"/billing/{B2_}/status", {"action": "stop"})
+with A.app.app_context(): before_ = [(r_["name"], r_["address"]) for r_ in A.q("SELECT * FROM clients ORDER BY id")]; A.x("ALTER TABLE clients DROP COLUMN address_parts"); A.x("ALTER TABLE invoices DROP COLUMN client_address_parts")
+A.bootstrap(); A.bootstrap()
+with A.app.app_context(): assert [(r_["name"], r_["address"]) for r_ in A.q("SELECT * FROM clients ORDER BY id")] == before_ and {r_["address_parts"] for r_ in A.q("SELECT * FROM clients")} == {None}
+assert fields_in(get(f"/clients/{client_row('Addy De')['id']}/edit"))["addr_country"] == "DE"
+print("ADDRESS TESTS PASSED")

@@ -37,11 +37,11 @@
     <h2>Add client</h2>
     <form method="post" class="stack">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <label>Name <input name="name" required></label>
-      <label>Email <input type="email" name="email"></label>
-      <label>Phone <input name="phone"></label>
-      <label>Address <textarea name="address" rows="2"></textarea></label>
-      <label>Notes <span class="muted small">(only staff see these)</span> <textarea name="notes" rows="2"></textarea></label>
+      <label>Name <input name="name" id="client_name" value="{{ new.name or '' }}" required></label>
+      <label>Email <input type="email" name="email" id="client_email" value="{{ new.email or '' }}"></label>
+      <label>Phone <input name="phone" value="{{ new.phone or '' }}"></label>
+      <fieldset><legend>Address <span class="muted">(optional)</span></legend>{% include "_address_fields.html" %}</fieldset>
+      <label>Notes <span class="muted small">(only staff see these)</span> <textarea name="notes" rows="2">{{ new.notes or '' }}</textarea></label>
       <button class="btn outline full">Add client</button>
     </form>
     <p class="small muted">Everyone can use this list. {% if not sees_all() %}Ask an Admin or Studio Manager to change or remove a client.{% endif %}</p>

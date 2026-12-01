@@ -324,6 +324,50 @@ document.querySelectorAll('.et-picker').forEach(p => {
   sync(false);
 });
 
+// Address fields follow the country: which ones there are, their names, their order, and a list of provinces or states
+function initAddress() {
+  const box = document.querySelector('[data-address]');
+  if (!box) return;
+  const formats = JSON.parse(box.querySelector('.address-formats').textContent), wrap = box.querySelector('.address-fields');
+  const country = box.querySelector('[name=addr_country]'), fold = box.closest('details');
+  const label = f => wrap.querySelector('[data-f=' + f + ']'), field = f => wrap.querySelector('[name=addr_' + f + ']');
+  function regionField(list, value) {
+    const old = field('region'), el = document.createElement(list.length ? 'select' : 'input');
+    el.name = el.id = 'addr_region';
+    if (list.length) {
+      el.add(new Option('Choose…', ''));
+      list.forEach(([v, n]) => el.add(new Option(n, v)));
+      const low = String(value || '').toLowerCase(), hit = list.find(([v, n]) => v.toLowerCase() === low || n.toLowerCase() === low);
+      el.value = hit ? hit[0] : '';
+    } else { el.value = value || ''; el.maxLength = 300; el.autocomplete = 'off'; }
+    old.replaceWith(el);
+  }
+  function apply(value) {
+    const f = formats[country.value] || formats[''];
+    regionField(f.regions, value === undefined ? field('region').value : value);
+    ['line1', 'line2', 'city', 'region', 'postal'].forEach(k => { label(k).hidden = !f.order.includes(k); });
+    f.order.forEach(k => { label(k).querySelector('.what').textContent = f.labels[k]; wrap.append(label(k)); });
+    field('postal').placeholder = f.example;
+  }
+  function summary() {
+    if (!fold || !fold.matches('.address-fold')) return;
+    const f = formats[country.value] || formats[''];
+    const tidy = line => line.replace(/\{(\w+)\}/g, (_, k) => field(k).value.trim()).replace(/(,\s*)+/g, ', ').replace(/\s+/g, ' ').replace(/^[ ,-]+|[ ,-]+$/g, '');
+    const text = f.lines.map(tidy).filter(Boolean).join(', ');      // as compose() in addresses.py writes it
+    const home = country.options[0].value === country.value ? '' : ', ' + country.selectedOptions[0].text;
+    fold.querySelector('.has').hidden = !text; fold.querySelector('.none').hidden = !!text;
+    if (text) fold.querySelector('.text').textContent = text + home;
+  }
+  box.setAddress = parts => {
+    country.value = parts.country || country.options[0].value;
+    ['line1', 'line2', 'city', 'postal'].forEach(k => { field(k).value = parts[k] || ''; });
+    apply(parts.region || ''); summary();
+  };
+  country.addEventListener('change', () => { apply(); summary(); announce(country.selectedOptions[0].text + ': address fields updated'); });
+  box.addEventListener('input', summary);
+}
+initAddress();
+
 // Client picker: searchable list of saved clients (name, email, phone); fills the contact fields
 function initClientPicker(input, clients) {
   const list = document.getElementById('client-options');
@@ -344,9 +388,11 @@ function initClientPicker(input, clients) {
   }
   function fill(c) {
     input.value = c.name;
-    [['client_email', c.email], ['client_phone', c.phone], ['client_address', c.address]].forEach(([id, v]) => {
+    [['client_email', c.email], ['client_phone', c.phone]].forEach(([id, v]) => {
       document.getElementById(id).value = v || '';
     });
+    const box = document.querySelector('[data-address]');
+    if (box && box.setAddress) box.setAddress(c.parts || {});
     close(); updateStatus();
   }
   function render() {

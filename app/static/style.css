@@ -404,6 +404,16 @@ main.split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1f
 .login-form h1 { margin: 0 0 .3rem; font-size: 1.5rem; }
 main.split > .flashes, main.split > #toasts { grid-column: 2; grid-row: 2; width: min(420px, 100% - 3rem); margin: 1.5rem auto 0; }
 
+.client-list th, .client-list td { padding-left: .8rem; padding-right: .8rem; }
+/* addresses */
+fieldset { border: 0; padding: 0; margin: 0 0 .4rem; min-width: 0; }
+legend { padding: 0; font-family: var(--font-title); font-weight: 700; margin-bottom: .6rem; }
+legend .muted { font-family: var(--font-text); font-weight: 400; }
+.address-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 .85rem; }
+.address-fields [data-f=line1], .address-fields [data-f=line2], .address-fields label:has([aria-invalid="true"]) { grid-column: 1 / -1; }
+.address-fold { margin-bottom: .95rem; } .address-fold > summary { min-height: 44px; overflow-wrap: anywhere; } .address-fold[open] > summary { margin-bottom: .6rem; }
+.address-fold > summary .has { color: var(--ink); } .address-fold > summary .muted { text-decoration: underline; }
+
 /* staff pages */
 .card table.list { border: 0; border-radius: 0; background: none; }
 .card table.list th:first-child, .card table.list td:first-child { padding-left: 0; } .card table.list th:last-child, .card table.list td:last-child { padding-right: 0; }

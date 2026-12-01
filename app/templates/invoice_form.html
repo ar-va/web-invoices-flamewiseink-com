@@ -21,7 +21,10 @@
       <label>Email <span class="muted">(for the invoice and reminders)</span> <input type="email" name="client_email" value="{{ inv.client_email or '' }}" id="client_email"></label>
       <label>Phone <span class="muted">(optional)</span> <input type="tel" name="client_phone" value="{{ inv.client_phone or '' }}" id="client_phone"></label>
     </div>
-    <label>Address <span class="muted">(optional)</span> <textarea name="client_address" rows="2" id="client_address">{{ inv.client_address or '' }}</textarea></label>
+    <details class="plain-more address-fold" {% if inv.addr and has_errors %}open{% endif %}>
+      <summary><span class="has" {% if not inv.client_address %}hidden{% endif %}>Address: <span class="text">{{ (inv.client_address or '')|replace('\n', ', ') }}</span> <span class="muted">(change)</span></span><span class="none" {% if inv.client_address %}hidden{% endif %}>Add an address</span></summary>
+      {% include "_address_fields.html" %}
+    </details>
     <label class="check" id="save-client-row"><input type="checkbox" name="save_client" value="1" {% if inv.save_client is not defined or inv.save_client %}checked{% endif %}> Save this person to the client list</label>
   </section>
 
