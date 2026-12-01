@@ -4,10 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+<link rel="icon" href="{{ url_for('static', filename='icons/favicon.ico') }}?v=1" sizes="16x16 32x32 48x48">
+<link rel="icon" href="{{ url_for('static', filename='icons/favicon.svg') }}?v=1" type="image/svg+xml" sizes="any">
+<link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}?v=1">
+{% if public or not current_user() %}{# link preview: never a name, number or amount #}
+<meta property="og:title" content="{% block share_title %}{{ s.business_name }}{% endblock %}">
+<meta property="og:site_name" content="{{ s.business_name }}">
+<meta property="og:type" content="website">
+<meta property="og:image" content="{{ site_url('/static/logo/share.png') }}?v=1">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{{ s.business_name }} logo">
+<meta name="twitter:card" content="summary_large_image">
+{% endif %}
 <title>{% if get_flashed_messages(category_filter=['error']) %}Error: {% endif %}{% block title %}Invoices{% endblock %} · {{ s.business_name }}</title>
 <link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='fonts/open-sans-latin.woff2') }}">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='fonts/montserrat-latin.woff2') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=12">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=13">
 <style>:root{--accent: {{ s.accent_color }};--accent-strong: {{ accent_strong }};}</style>
 {% block head %}{% endblock %}
 </head>
@@ -73,7 +86,7 @@
   {% block content %}{% endblock %}
 </main>
 <div class="sr-only" role="status" aria-live="polite" id="announce"></div>
-<script src="{{ url_for('static', filename='app.js') }}?v=12"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=13"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

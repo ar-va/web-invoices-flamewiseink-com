@@ -129,7 +129,7 @@ with A.app.app_context():
     assert row["status"] == "paid" and row["paid_cents"] == 43252, dict(row)
     assert len(A.q("SELECT * FROM payments WHERE invoice_id=?", (iid,))) == 2
 ph = anon.get(f"/i/{token}?paid=1").get_data(as_text=True)
-assert "Payment received" in ph and "Paid in full" in ph and "Pay $" not in ph
+assert "Paid in full. Thank you!" in ph and "paid-check play" in ph and "Pay $" not in ph
 
 # hash-only fallback when API lookup fails
 txn = {"transactionId": "1001", "status": "APPROVED", "amount": "5.00"}
@@ -200,7 +200,7 @@ post(f"/invoices/{cid}/status", {"action": "sent"})
 with A.app.app_context():
     ct = A.q("SELECT token FROM invoices WHERE id=?", (cid,), one=True)["token"]
 pub = anon.get(f"/i/{ct}").get_data(as_text=True)
-assert 'value="artie@flamewiseink.ca" id="et-email"' in pub and "to artie@flamewiseink.ca" in pub, pub[:3000]
+assert 'id="et-email" data-value="artie@flamewiseink.ca"' in pub and "to artie@flamewiseink.ca" in pub, pub[:3000]
 assert "artie@flamewiseink.ca" in get(f"/invoices/{cid}")
 assert _re.search(r'value="artie@flamewiseink.ca"\s+selected>', get(f"/invoices/{cid}/edit"))
 # duplicate keeps it
@@ -210,7 +210,7 @@ assert _re.search(r'value="artie@flamewiseink.ca"\s+selected>', get(r.headers["L
 post(f"/invoices/{cid}/edit", {"client_name": "Carla", "issue_date": "2026-11-19", "due_date": "2026-12-03", "tax_rate": "0",
                                "etransfer_email": "", "item_desc": ["X"], "item_qty": ["1"], "item_price": ["5"], "item_taxable": ["1"]})
 pub = anon.get(f"/i/{ct}").get_data(as_text=True)
-assert 'value="ads@flamewiseink.ca" id="et-email"' in pub
+assert 'id="et-email" data-value="ads@flamewiseink.ca"' in pub
 print("ETRANSFER TESTS PASSED")
 
 # --- Studio Manager: all invoices, no settings/accounts ---
@@ -1388,7 +1388,7 @@ def offer_of(i):
 os.environ["HELCIM_API_TOKEN"] = "t"
 E1 = disc_invoice(); assert money_of(E1) == (10000, 0, 0, 1300, 11300) and offer_of(E1) == (240, 11060)    # off the price before tax; the tax stays
 ep = anon.get(f"/i/{row(E1)['token']}").get_data(as_text=True)
-assert "Save $2.40" in ep and 'value="110.60" id="et-amount"' in ep and "Pay $113.00 by card" in ep and "Amount due" in ep
+assert "Save $2.40" in ep and 'id="et-amount" data-value="110.60">$110.60</span>' in ep and "Pay $113.00 by card" in ep and "Amount due" in ep
 assert "Send an Interac e-Transfer for $110.60" in ep and "By e-Transfer (save $2.40)" in ep
 pv = get(f"/invoices/{E1}/email-preview"); assert "save $2.40" in pv and "Send $110.60 to" in pv
 assert "for $113.00, due" in pv                                                                            # the message itself quotes the full amount
@@ -1410,7 +1410,7 @@ i = disc_invoice(); r_ = payit(i, "113.00"); assert r_["status"] == "paid" and r
 i = disc_invoice(); payit(i, "113.01"); assert row(i)["paid_cents"] == 0
 # with the invoice's own discount and shipping; no discount shown when there is none, or e-Transfer is off
 i = ship_invoice(items=(("Session", "1", "100", "1"),), **dict(on, discount="10", etransfer_discount="2.4")); assert money_of(i)[4] == 11865 and offer_of(i) == (252, 11613)   # 2.4% of 105.00
-i = disc_invoice("0"); ph = anon.get(f"/i/{row(i)['token']}").get_data(as_text=True); assert "Save $" not in ph and 'value="113.00" id="et-amount"' in ph and "Preferred" in ph
+i = disc_invoice("0"); ph = anon.get(f"/i/{row(i)['token']}").get_data(as_text=True); assert "Save $" not in ph and 'id="et-amount" data-value="113.00">$113.00</span>' in ph and "Preferred" in ph
 with A.app.app_context(): A.save_settings({"etransfer_enabled": "0"})
 assert offer_of(disc_invoice()) == (0, 11300)
 with A.app.app_context(): A.save_settings({"etransfer_enabled": "1"})
@@ -1696,3 +1696,63 @@ PDFM._fonts()
 assert PDFM._text("Ann & <b>") == "Ann &amp; &lt;b&gt;" and PDFM._text("Ольга Ż") == "Ольга Ż" and PDFM._text("a\nb") == "a<br/>b"
 assert PDFM._text("A \u0531\u0576\u056b B") == 'A <font name="FB">\u0531\u0576\u056b</font> B' and '<font name="FB-Bold">' in PDFM._text("\u0531", "FW-Bold") and PDFM._text(None) == ""
 print("FONT TESTS PASSED")
+
+# --- browser tab icon: the regular logo on white, on every page and for tabs that aren't pages ---
+icons = os.path.join(sys.argv[1], "static", "icons")
+svg_ = open(os.path.join(icons, "favicon.svg")).read()
+assert re.search(r'<rect width="840" height="840"[^>]*fill="#fff"', svg_) and svg_.count("<path") == 5 and sorted(re.findall(r'<path[^>]*fill="(#\w+)"', svg_)) == ["#292525"] * 2 + ["#df620c"] * 3
+assert open(os.path.join(icons, "favicon.ico"), "rb").read(6)[:4] == b"\x00\x00\x01\x00" and open(os.path.join(icons, "apple-touch-icon.png"), "rb").read(4) == b"\x89PNG"
+for pg_, cl_ in (("/", c), ("/reports", c), ("/settings", c), ("/login", anon), (f"/i/{row(W1)['token']}", anon), ("/nope", anon)):
+    h_ = cl_.get(pg_).get_data(as_text=True)
+    assert all(f"icons/{f_}" in h_ for f_ in ("favicon.ico", "favicon.svg", "apple-touch-icon.png")), pg_
+r_ = anon.get("/favicon.ico"); assert r_.status_code == 200 and r_.mimetype == "image/x-icon" and "max-age=86400" in r_.headers["Cache-Control"]
+for f_ in ("favicon.ico", "favicon.svg", "apple-touch-icon.png"):
+    assert anon.get(f"/static/icons/{f_}").status_code == 200, f_
+print("ICON TESTS PASSED")
+
+# --- look: flat, the regular logo, one filled button, and a check mark that plays once ---
+sd_ = os.path.join(sys.argv[1], "static"); css = open(os.path.join(sd_, "style.css")).read(); js_ = open(os.path.join(sd_, "app.js")).read()
+assert "gradient" not in css and not re.search(r"(text|drop)-shadow", css)
+assert all(re.match(r"(0 0 0 \d+px [^,;]+(, )?)+$", v_) for v_ in re.findall(r"box-shadow: ([^;}]+?)\s*[;}]", css))                        # rings around a field or button, never a soft shadow
+def colors_of(f): return sorted(set(re.findall(r'fill="(#\w+)"', open(os.path.join(sd_, "logo", f)).read())))
+for f_ in ("mark.svg", "flame-wise.svg"):
+    t_ = open(os.path.join(sd_, "logo", f_)).read(); assert colors_of(f_) == ["#292525", "#df620c"] and not re.search(r"<(text|script|image|style|linearGradient|radialGradient)|href|font-family|opacity", t_), f_
+    assert anon.get(f"/static/logo/{f_}").status_code == 200
+assert sorted(re.findall(r' d="([^"]+)"', open(os.path.join(sd_, "logo", "mark.svg")).read())) == sorted(re.findall(r' d="([^"]+)"', svg_))   # the same drawing as the tab icon
+png_ = open(os.path.join(sd_, "logo", "share.png"), "rb").read(); assert png_[:4] == b"\x89PNG" and (int.from_bytes(png_[16:20], "big"), int.from_bytes(png_[20:24], "big")) == (1200, 630)
+def page_of(i, qs_="", cl_=anon): return cl_.get(f"/i/{row(i)['token']}{qs_}").get_data(as_text=True)
+def filled(h_): return len([b for b in re.findall(r'class="(btn(?: [^"]*)?)"', h_.split('<main')[1]) if "ghost" not in b and "outline" not in b])
+os.environ["HELCIM_API_TOKEN"] = "t"
+L1_ = disc_invoice(); h_ = page_of(L1_)
+assert h_.count('class="medal"') == 1 and "logo/mark.svg" in h_ and filled(h_) == 1 and "ghostmark" not in h_
+assert [re.sub(r"<[^>]+>", "", x_) for x_ in re.findall(r'class="val"[^>]*>(.*?)</span>', h_)] == ["$110.60", re.search(r'id="et-email" data-value="([^"]+)"', h_)[1], row(L1_)["number"]]
+assert 'or $110.60 by <span class="nowrap">e-Transfer</span>' in h_.split('class="pay-options')[0]
+assert "Send an Interac e-Transfer for" in h_ and '<details class="inv" open>' in h_ and "Session · $113.00" in h_ and "paid-check" not in h_
+with A.app.app_context(): A.save_settings({"etransfer_enabled": "0"})
+h_ = page_of(L1_); assert filled(h_) == 1 and "pay-options two" not in h_ and "et-amount" not in h_ and 'class="or"' not in h_                # card only: that button is the filled one
+with A.app.app_context(): A.save_settings({"etransfer_enabled": "1"})
+assert 'class="or"' not in page_of(disc_invoice("0"))
+# the check mark: still on a paid page, drawn only right after paying, never on what isn't paid in full
+payit(L1_, "110.60"); h_ = page_of(L1_); assert 'class="paid-check"' in h_ and "play" not in h_.split("paid-check")[1][:20] and filled(h_) == 1
+assert "<dd>$110.60</dd>" in h_ and "<dd>e-Transfer</dd>" in h_ and 'class="paid-check play"' in page_of(L1_, "?paid=1") and "searchParams.delete('paid')" in js_
+L2_ = disc_invoice(); payit(L2_, "50", "Cash"); h_ = page_of(L2_, "?paid=1"); assert "paid-check" not in h_ and "Payment received. Thank you!" in h_ and "Amount due" in h_
+payit(L2_, "63", "Debit/Credit (terminal)"); assert "<dd>Cash, Card</dd>" in page_of(L2_) and "Helcim (" not in page_of(L2_).split('class="paper"')[0]
+L3_ = disc_invoice(); payit(L3_, "113", "Other"); h_ = page_of(L3_); assert "<dt>By</dt>" not in h_ and "<dt>On</dt>" in h_
+for m_, shown_ in (("Helcim (card)", "Card"), ("Helcim (bank)", "Bank payment")):
+    L4_ = disc_invoice(); payit(L4_, "113", m_); assert f"<dd>{shown_}</dd>" in page_of(L4_)
+rf_ = paid_invoice(); refund(rf_, "113.00"); cr_ = disc_invoice("0"); credit(cr_, "113.00")
+for i_, words_ in ((rf_, "This invoice was refunded"), (cr_, "Nothing left to pay")):
+    h_ = page_of(i_, "?paid=1"); assert words_ in h_ and "paid-check" not in h_ and "<dt>By</dt>" not in h_
+assert "prefers-reduced-motion: reduce" in css and not re.search(r"(logo|mark|medal|paid-hero)[^{}]*\{[^}]*animation", css)                # the logo never moves
+# link preview: the same words for every client, nothing about the invoice
+for h_ in (page_of(L1_), page_of(L2_), anon.get("/login").get_data(as_text=True)):
+    og_ = " ".join(re.findall(r'<meta (?:property|name)="(?:og|twitter):[^>]+>', h_)); assert "logo/share.png" in og_ and re.search(r'og:image" content="https?://', og_)
+    assert not re.search(r"\$\d|FW-|\d{3,}\.\d\d", og_) and row(L1_)["client_name"] not in og_ and row(L1_)["number"] not in og_
+assert "og:title" not in get("/")
+dr_ = ship_invoice(**on); h_ = page_of(dr_); assert "is being updated" in h_ and "Your invoice is being updated" in h_ and row(dr_)["client_name"] not in h_ and "$" not in re.sub(r"<script.*?</script>", "", h_, flags=re.S)
+lg_ = anon.get("/login").get_data(as_text=True); assert "logo/flame-wise.svg" in lg_ and "Welcome back" in lg_ and filled(lg_) == 1
+# emails: white header, one line, the e-Transfer price only when there is one
+m_ = get(f"/invoices/{disc_invoice()}/email-preview"); assert "$110.60 by e-Transfer" in m_ and "border-bottom:5px solid" in m_ and "gradient" not in m_
+assert "by e-Transfer" not in get(f"/invoices/{disc_invoice('0')}/email-preview").split("Pay by Interac")[0].split("Amount due")[1]
+os.environ.pop("HELCIM_API_TOKEN")
+print("LOOK TESTS PASSED")

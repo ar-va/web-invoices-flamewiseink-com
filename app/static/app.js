@@ -4,11 +4,29 @@ document.addEventListener('click', async (e) => {
   if (!btn) return;
   const el = document.querySelector(btn.dataset.copy);
   if (!el) return;
-  const text = el.value || el.textContent;
-  try { await navigator.clipboard.writeText(text); } catch (_) { el.select && el.select(); document.execCommand('copy'); }
-  const old = btn.innerHTML; btn.textContent = 'Copied ✓'; setTimeout(() => (btn.innerHTML = old), 1500);
+  const text = el.dataset.value || el.value || el.textContent;
+  try { await navigator.clipboard.writeText(text); } catch (_) {
+    const t = document.createElement('textarea'); t.value = text; t.readOnly = true; t.className = 'sr-only';
+    document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); btn.focus();
+  }
+  const old = btn.innerHTML; btn.textContent = btn.closest('.steps') ? 'Copied' : 'Copied ✓';   // in the steps, the width of "Copy" so nothing moves
+  setTimeout(() => (btn.innerHTML = old), 1500);
   if (!btn.closest('.pay-panel')) Toasts.show('Copied'); else announce('Copied');
 });
+
+// Client page: phones start with the invoice folded (a small script next to it). Wide screens and printing always show it.
+(function () {
+  const inv = document.querySelector('details.inv');
+  if (!inv) return;
+  const phone = matchMedia('(max-width: 720px)');
+  phone.addEventListener('change', () => { if (!phone.matches) inv.open = true; });
+  let folded = false;
+  addEventListener('beforeprint', () => { folded = !inv.open; inv.open = true; });
+  addEventListener('afterprint', () => { if (folded && phone.matches) inv.open = false; });
+  // the check mark draws itself once, right after paying: reloading or sharing this address doesn't repeat it
+  const url = new URL(location.href);
+  if (url.searchParams.has('paid')) { url.searchParams.delete('paid'); history.replaceState(null, '', url.pathname + url.search); }
+})();
 
 function announce(text) { const el = document.getElementById('announce'); if (el) { el.textContent = ''; setTimeout(() => (el.textContent = text), 50); } }
 

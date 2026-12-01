@@ -30,7 +30,7 @@
     <h2>Look</h2>
     <div class="grid2">
       <div>
-        <label>Logo (PNG / JPG / WEBP) <input type="file" name="logo" accept=".png,.jpg,.jpeg,.webp"></label>
+        <label>Logo (PNG / JPG / WEBP) <input type="file" name="logo" accept=".png,.jpg,.jpeg,.webp" aria-describedby="logo-hint"><span class="hint" id="logo-hint">For invoices, PDFs, emails and the header. The log-in page, client page and browser tab always use the Flame Wise logo.</span></label>
         {% if s.logo %}<div class="logo-preview"><img src="{{ url_for('uploads', name=s.logo) }}" alt=""><label class="check"><input type="checkbox" name="remove_logo"> Remove logo</label></div>{% endif %}
       </div>
       <div>

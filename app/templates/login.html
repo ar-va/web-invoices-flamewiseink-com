@@ -1,15 +1,18 @@
 {% extends "base.html" %}
 {% block title %}Log in{% endblock %}
-{% block main_class %}narrow{% endblock %}
+{% block body_class %}login-page{% endblock %}
+{% block main_class %}split{% endblock %}
 {% block content %}
-<div class="card login">
-  {% if s.logo %}<img class="login-logo" src="{{ url_for('uploads', name=s.logo) }}" alt="">{% endif %}
-  <h1>{{ s.business_name }}</h1>
-  <p class="muted">Invoices</p>
-  {% if no_users %}
+<div class="login-side">
+  <div><img src="{{ url_for('static', filename='logo/flame-wise.svg') }}?v=1" alt="{{ s.business_name }}" width="440" height="180"><p>Invoices</p></div>
+</div>
+<div class="login-form">
+  <form method="post" class="card">
+    <h1>Welcome back</h1>
+    <p class="muted">Log in to your account</p>
+    {% if no_users %}
     <div class="flash error">No accounts yet. Set <code>ADMIN_EMAIL</code> and <code>ADMIN_PASSWORD</code> in the stack, then restart it.</div>
-  {% endif %}
-  <form method="post">
+    {% endif %}
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <label>Email <input type="email" name="email" id="email" required autofocus autocomplete="username"></label>
     <label>Password <input type="password" name="password" required autocomplete="current-password"></label>

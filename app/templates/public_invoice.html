@@ -1,75 +1,118 @@
 {% extends "base.html" %}
 {% block title %}Invoice {{ inv.number }}{% endblock %}
+{% block share_title %}{{ 'Your invoice is being updated' if updating else 'Your invoice is ready' }}{% endblock %}
 {% block body_class %}public{% endblock %}
+{% block main_class %}client{% endblock %}
 {% block head %}{% if helcim_ready() and not updating %}<script src="https://secure.helcim.app/helcim-pay/services/start.js"></script>{% endif %}{% endblock %}
+{% macro banner(line) %}
+<header class="client-banner no-print">
+  <div class="client-wrap">
+    <div class="medal"><img src="{{ url_for('static', filename='logo/mark.svg') }}?v=1" alt="" width="44" height="54"></div>
+    <div><h1>{{ s.business_name }}</h1><p>{{ line }}</p></div>
+  </div>
+</header>
+{% endmacro %}
+{% macro copy_step(id, label, shown, value, what, filled) %}
+<li><div><span class="lab">{{ label }}</span><span class="val" id="{{ id }}" data-value="{{ value }}">{% if '@' in shown %}{{ shown.partition('@')[0] }}@<wbr>{{ shown.partition('@')[2] }}{% else %}{{ shown }}{% endif %}</span></div>
+  <button type="button" class="btn small{{ '' if filled else ' ghost' }}" data-copy="#{{ id }}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h11v11H9zM5 15H4V4h11v1"/></svg>Copy<span class="sr-only"> {{ what }}</span></button></li>
+{% endmacro %}
 {% block content %}
 {% if updating %}
-<div class="card done-card">
-  {% if s.logo %}<img class="login-logo" src="{{ url_for('uploads', name=s.logo) }}" alt="">{% endif %}
-  <h1>Invoice {{ inv.number }} is being updated</h1>
-  <p class="muted">{{ s.business_name }} is making changes to this invoice. Please check back soon, the same link will work.</p>
-  {% if s.business_email %}<p class="small">Questions? <a href="mailto:{{ s.business_email }}">{{ s.business_email }}</a></p>{% endif %}
+{{ banner('Invoice ' ~ inv.number) }}
+<div class="client-wrap">
+  <section class="card done-card lift">
+    <h2>Invoice {{ inv.number }} is being updated</h2>
+    <p class="muted">{{ s.business_name }} is making changes to this invoice. Please check back soon, the same link will work.</p>
+    {% if s.business_email %}<p class="small">Questions? <a href="mailto:{{ s.business_email }}">{{ s.business_email }}</a></p>{% endif %}
+  </section>
 </div>
 {% else %}
 {% set balance = balance_of(inv) %}
 {% set offer = etransfer_offer(inv) %}
 {% set paid = balance <= 0 and inv.status != 'void' %}
-{% if preview %}<div class="flash info no-print">Preview: this is what your client sees{% if inv.status == 'draft' %}. While it's a draft, clients only see "being updated, check back soon"{% endif %}. <a href="{{ url_for('invoice_view', iid=inv.id) }}">Back to invoice</a></div>{% endif %}
-<header class="hello no-print">
-  {% if s.logo %}<img src="{{ url_for('uploads', name=s.logo) }}" alt="">{% endif %}
-  <div><h1>{{ s.business_name }}</h1><p class="muted">Invoice {{ inv.number }} for {{ inv.client_name }}</p></div>
-</header>
+{% set moved_back = inv.refunded_cents or (inv.credited_cents and not inv.paid_cents) %}
+{% if preview %}<div class="client-wrap preview-note no-print"><div class="flash info">Preview: this is what your client sees{% if inv.status == 'draft' %}. While it's a draft, clients only see "being updated, check back soon"{% endif %}. <a href="{{ url_for('invoice_view', iid=inv.id) }}">Back to invoice</a></div></div>{% endif %}
 
+{% if paid %}
+<div class="paid-hero no-print" role="status">
+  <img src="{{ url_for('static', filename='logo/mark.svg') }}?v=1" alt="" width="132" height="162">
+  <h1>{% if inv.refunded_cents %}{{ 'This invoice was refunded' if doc_state(inv) == 'refunded' else 'Nothing left to pay' }}{% elif moved_back %}Nothing left to pay{% else %}Paid in full. Thank you!{% endif %}</h1>
+  <p>Invoice {{ inv.number }} · {{ s.business_name }}</p>
+</div>
+{% else %}
+{{ banner('Invoice ' ~ inv.number ~ ' for ' ~ inv.client_name) }}
+{% endif %}
+
+<div class="client-wrap">
 {% if inv.status == 'void' %}
-  <div class="card"><h2>This invoice has been cancelled</h2><p>No payment is needed.</p></div>
+  <section class="card done-card lift no-print"><h2>This invoice has been cancelled</h2><p>No payment is needed.</p></section>
 {% elif paid %}
-  <section class="card done done-card no-print" role="status">
-    <div class="tick" aria-hidden="true"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></div>
-    <h2>{% if inv.refunded_cents %}{{ 'This invoice was refunded' if doc_state(inv) == 'refunded' else 'Nothing left to pay' }}{% elif inv.credited_cents and not inv.paid_cents %}Nothing left to pay{% else %}{% if just_paid %}Payment received. {% endif %}Paid in full. Thank you!{% endif %}</h2>
-    <p class="muted">{% if inv.refunded_cents %}{{ inv.refunded_cents|money }} was refunded. {% elif not inv.credited_cents %}{{ inv.total_cents|money }}{% if inv.paid_at %} · {{ inv.paid_at|localtime }}{% endif %}. {% endif %}Your record is below, ready to keep.</p>
-    <a class="btn outline" href="{{ url_for('public_pdf', token=inv.token) }}">Download PDF</a>
+  <section class="pay-panel lift no-print{{ '' if moved_back else ' has-check' }}" aria-label="Payment">
+    {% if not moved_back %}<svg class="paid-check{{ ' play' if just_paid }}" viewBox="0 0 60 60" aria-hidden="true"><circle cx="30" cy="30" r="27"/><path pathLength="1" d="M19 31l8 8 15-17"/></svg>{% endif %}
+    {% if payments and not moved_back %}
+    {% set names = {'Helcim (card)': 'Card', 'Helcim (bank)': 'Bank payment', 'Debit/Credit (terminal)': 'Card'} %}
+    {% set by = [] %}{% for p in payments if p.method != 'Other' %}{% set n = names.get(p.method, p.method) %}{% if n not in by %}{{ by.append(n) or '' }}{% endif %}{% endfor %}
+    <dl class="paid-facts">
+      <div><dt>Paid</dt><dd>{{ inv.paid_cents|money }}</dd></div>
+      <div><dt>On</dt><dd class="nowrap">{{ payments[-1].paid_on|datefmt }}</dd></div>
+      {% if by %}<div><dt>By</dt><dd>{{ by|join(', ') }}</dd></div>{% endif %}
+    </dl>
+    {% elif inv.refunded_cents %}<p class="c muted">{{ inv.refunded_cents|money }} was refunded.</p>
+    {% endif %}
+    <a class="btn full" href="{{ url_for('public_pdf', token=inv.token) }}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>Download PDF</a>
   </section>
 {% elif bank_pending %}
-  <section class="card done done-card no-print" role="status">
+  <section class="card done done-card lift no-print" role="status">
     <h2>Your bank payment of {{ bank_pending.amount_cents|money }} is on its way</h2>
     <p>Thank you. There's no need to pay again. Bank payments take a few business days to clear, and this invoice updates once yours does.</p>
   </section>
 {% else %}
-{% if just_paid %}<div class="flash ok no-print" role="status">Payment received. Thank you! It's recorded on the invoice below.</div>{% endif %}
 {% set overdue = display_status(inv) == 'overdue' %}
-<section class="pay-panel no-print" aria-labelledby="due-h">
-  <div class="pay-amount"><span id="due-h">Amount due</span><strong>{{ balance|money }}</strong><span class="{{ 'danger' if overdue else 'muted' }}">{{ 'Was due' if overdue else 'Due' }} {{ inv.due_date|datefmt }}{% if due_words(inv) %} ({{ due_words(inv)|replace('due ', '')|replace('late', 'ago') }}){% endif %}</span></div>
-  <div class="pay-options">
+<section class="pay-panel lift no-print" aria-labelledby="due-h">
+  {% if just_paid %}<div class="flash ok" role="status">Payment received. Thank you! It's recorded on the invoice below.</div>{% endif %}
+  <div class="due-head">
+    <div><span id="due-h">Amount due</span><strong>{{ balance|money }}</strong>{% if offer.discount %}<span class="or">or {{ offer.due|money }} by <span class="nowrap">e-Transfer</span></span>{% endif %}</div>
+    <span class="when{{ ' danger' if overdue }}">{{ 'Was due' if overdue else 'Due' }} {{ inv.due_date|datefmt }}{% if due_words(inv) %} · {{ due_words(inv)|replace('due ', '')|replace('late', 'ago') }}{% endif %}</span>
+  </div>
+  <div class="pay-options{{ ' two' if s.etransfer_enabled == '1' and helcim_ready() }}">
     {% if s.etransfer_enabled == '1' %}
+    {% set to = etransfer_email_for(inv) %}
     <div class="pay-option first">
       <h2>Interac e-Transfer {% if offer.discount %}<span class="pill save">Save {{ offer.discount|money }}</span>{% else %}<span class="pill">Preferred</span>{% endif %}</h2>
       {% if offer.discount %}<p class="price">{{ offer.due|money }} <s><span class="sr-only">instead of </span>{{ balance|money }}</s></p>{% endif %}
-      <ul class="send-list">
-        <li><label class="lab" for="et-amount">Send exactly</label><div class="copy-row"><input readonly value="{{ offer.due|plain_money }}" id="et-amount"><button type="button" class="btn small ghost" data-copy="#et-amount">Copy<span class="sr-only"> amount</span></button></div></li>
-        <li><label class="lab" for="et-email">To this email</label><div class="copy-row"><input readonly value="{{ etransfer_email_for(inv) }}" id="et-email"><button type="button" class="btn small" data-copy="#et-email">Copy<span class="sr-only"> email</span></button></div></li>
-        <li><label class="lab" for="et-ref">With this message</label><div class="copy-row"><input readonly value="{{ inv.number }}" id="et-ref"><button type="button" class="btn small ghost" data-copy="#et-ref">Copy<span class="sr-only"> invoice number</span></button></div></li>
-      </ul>
+      <ol class="steps">
+        {{ copy_step('et-amount', 'Send exactly', offer.due|money, offer.due|plain_money, 'amount', true) }}
+        {{ copy_step('et-email', 'To this email', to, to, 'email', false) }}
+        {{ copy_step('et-ref', 'With this message', inv.number, inv.number, 'invoice number', false) }}
+      </ol>
       <p class="small muted pre">{{ fill_template(s.etransfer_instructions, inv, true) }}</p>
-      <p class="small muted">We mark this invoice paid when your e-Transfer arrives.</p>
+      <p class="small muted">We mark this invoice paid when your <span class="nowrap">e-Transfer</span> arrives.</p>
     </div>
     {% endif %}
     {% if helcim_ready() %}
     <div class="pay-option">
       <h2>{{ 'Card or bank payment' if s.helcim_fee == '1' else 'Credit or debit card' }}</h2>
       {% if offer.discount %}<p class="price">{{ balance|money }}</p>{% endif %}
-      <p class="small muted">Secure checkout by Helcim.{% if s.helcim_fee == '1' %} Paying by credit card, or a debit card with a Visa or Mastercard logo, adds a convenience fee, shown before you pay. Bank payment{% if s.etransfer_enabled == '1' %} and e-Transfer have{% else %} has{% endif %} no fee.{% endif %}</p>
+      {% if s.helcim_fee == '1' %}<p class="small muted">Paying by credit card, or a debit card with a Visa or Mastercard logo, adds a convenience fee, shown before you pay. Bank payment{% if s.etransfer_enabled == '1' %} and e-Transfer have{% else %} has{% endif %} no fee.</p>{% endif %}
       <button type="button" class="btn full {{ 'outline' if s.etransfer_enabled == '1' }}" id="pay-card"
         data-start="{{ url_for('helcim_start', token=inv.token) }}"
         data-confirm="{{ url_for('helcim_confirm', token=inv.token) }}">Pay {{ balance|money }} {{ 'online' if s.helcim_fee == '1' else 'by card' }}</button>
       <p class="small" id="pay-status" role="status"></p>
+      <p class="small muted secure"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3"/></svg>Secure checkout by Helcim</p>
     </div>
     {% endif %}
   </div>
 </section>
 {% endif %}
 
-<div class="public-tools no-print">{% if s.business_email %}<span class="small muted">Questions? <a href="mailto:{{ s.business_email }}?subject=Invoice%20{{ inv.number|urlencode }}">{{ s.business_email }}</a></span>{% endif %}<span class="btn-row">{% if not paid %}<a href="{{ url_for('public_pdf', token=inv.token) }}">Download PDF</a>{% endif %}<button type="button" class="link" onclick="window.print()">Print</button></span></div>
-<div class="paper">{% include "_doc.html" %}</div>
+<div class="public-tools no-print">{% if s.business_email %}<span class="small muted">Questions? <a href="mailto:{{ s.business_email }}?subject=Invoice%20{{ inv.number|urlencode }}">{{ s.business_email }}</a></span>{% endif %}<span class="btn-row">{% if not paid %}<a href="{{ url_for('public_pdf', token=inv.token) }}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>Download PDF</a>{% endif %}<button type="button" class="link" onclick="window.print()"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V3h10v5M7 17H4v-7h16v7h-3M7 14h10v7H7z"/></svg>Print</button></span></div>
+{# always open in the page; phones fold it (app.js opens it again on wide screens and to print) #}
+<details class="inv" open>
+  <summary class="no-print"><span class="what"><strong>View invoice</strong><span class="sub">{{ (items[0].description.split('\n')[0] ~ (' and ' ~ (items|length - 1) ~ ' more' if items|length > 1 else '')) if items else 'Invoice ' ~ inv.number }} · {{ inv.total_cents|money }}</span></span><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+  <div class="paper">{% include "_doc.html" %}</div>
+</details>
+<script>if (matchMedia('(max-width: 720px)').matches) document.currentScript.previousElementSibling.open = false;</script>
+</div>
 {% endif %}
 {% endblock %}
 {% block scripts %}{% if helcim_ready() and not updating %}<script>initHelcimPay();</script>{% endif %}{% endblock %}

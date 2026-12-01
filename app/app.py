@@ -634,6 +634,14 @@ def public_url(inv):
 
 app.jinja_env.globals["public_url"] = public_url
 
+
+def site_url(path):
+    """A full address for a path on this site (link previews need one)."""
+    return (BASE_URL or request.url_root.rstrip("/")) + path
+
+
+app.jinja_env.globals["site_url"] = site_url
+
 # --------------------------------------------------------------------------
 # Auth, CSRF, permissions
 # --------------------------------------------------------------------------
@@ -3343,6 +3351,12 @@ def export_csv():
 
 APP_VERSION = os.environ.get("APP_VERSION", "dev")
 app.jinja_env.globals["APP_VERSION"] = APP_VERSION
+
+
+@app.route("/favicon.ico")
+def favicon():
+    """Browsers ask for this on pages with no icon link of their own, such as a PDF opened in a tab."""
+    return send_from_directory(os.path.join(app.static_folder, "icons"), "favicon.ico", max_age=86400, mimetype="image/x-icon")
 
 
 @app.route("/version")
