@@ -4,14 +4,14 @@
 <div class="view-head">
   <div>
     <h1>Monthly billing</h1>
-    <p class="muted">Each plan creates an invoice on the first day of its period, marks it sent and emails the client.</p>
+    <p class="muted">Creates an invoice on the first day of each billing period, marks it sent and emails the client.</p>
   </div>
   <div class="btn-row">
-    {% if sees_all() %}
+    {% if sees_all() and plans %}
     <form method="post" action="{{ url_for('plans_run') }}" class="inline"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <button class="btn ghost">Run billing check now</button></form>
     {% endif %}
-    <a class="btn {{ '' if plans else 'outline' }}" href="{{ url_for('plan_new') }}">+ New monthly billing</a>
+    {% if plans %}<a class="btn" href="{{ url_for('plan_new') }}">+ New monthly billing</a>{% endif %}
   </div>
 </div>
 {% if plans %}

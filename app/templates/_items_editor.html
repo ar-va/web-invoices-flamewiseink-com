@@ -4,7 +4,7 @@
   <tr class="item-row">
     <td data-label="Description"><textarea name="item_desc" rows="1" placeholder="e.g. Tattoo session – forearm, 3 hrs" aria-label="Description">{{ it.description }}</textarea></td>
     <td data-label="Qty"><input name="item_qty" value="{{ it.qty }}" inputmode="decimal" aria-label="Quantity"></td>
-    <td data-label="Price $"><input name="item_price" value="{{ it.price }}" inputmode="decimal" placeholder="0.00" aria-label="Price"></td>
+    <td data-label="Price $"><input name="item_price" value="{{ it.price }}" inputmode="decimal" placeholder="0.00" aria-label="Price"><span class="hint sees" hidden></span></td>
     {% if show_shipping %}<td data-label="Shipping each $" class="ship-cell" {% if not per_item %}hidden{% endif %}><input name="item_ship" value="{{ it.ship or '' }}" inputmode="decimal" placeholder="0.00" aria-label="Shipping for each"></td>{% endif %}
     <td data-label="Tax" class="c"><input type="checkbox" class="tax-box" aria-label="Charge tax" {% if it.taxable %}checked{% endif %}><input type="hidden" name="item_taxable" value="{{ '1' if it.taxable else '0' }}"></td>
     <td data-label="Amount" class="r amt">$0.00</td>

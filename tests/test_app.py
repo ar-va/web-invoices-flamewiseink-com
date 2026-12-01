@@ -637,7 +637,8 @@ assert r.status_code == 400 and r.is_json and "e-Transfer" in r.get_json()["erro
 r = anon.post("/i/no-such-token/helcim/start", json={})
 assert r.status_code == 404 and r.is_json
 # ordinary pages still get the friendly HTML error page
-assert "Not found" in anon.get("/i/no-such-token").get_data(as_text=True)
+assert "We can't find that invoice" in (nf_ := anon.get("/i/no-such-token").get_data(as_text=True).replace("&#39;", "'")) and "Contact Flame Wise Tattoo Collective" in nf_ and "Back to invoices" not in nf_
+assert "Not found" in anon.get("/no-such-page").get_data(as_text=True)
 os.environ.pop("HELCIM_API_TOKEN")
 print("CARD ROUTE JSON TESTS PASSED")
 
@@ -1930,3 +1931,114 @@ assert boot(card_cost="0", etransfer_discount="0", helcim_fee="1") == ("0", "0",
 con_ = _sq.connect(":memory:"); con_.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)"); A._set_prices_once(con_, new=True); assert dict(con_.execute("SELECT * FROM settings")) == {"prices_2026_12": "new"}
 with A.app.app_context(): A.save_settings({"card_cost": "0", "etransfer_discount": "0", "helcim_fee": "0"})
 print("CARD COST TESTS PASSED")
+
+# --- "I've sent it": a client says they sent an e-Transfer; nothing is paid until staff record it ---
+with A.app.app_context(): A.save_settings({"card_cost": "3"})
+os.environ["HELCIM_API_TOKEN"] = "t"
+def said_of(i):
+    with A.app.app_context(): return [dict(r_) for r_ in A.q("SELECT * FROM etransfer_sent WHERE invoice_id=? ORDER BY id", (i,))]
+def say(i, action="sent", cl_=anon): return cl_.post(f"/i/{row(i)['token']}/etransfer", data={"action": action})
+def owes(i):
+    with A.app.test_request_context(): return A.L.client_should_pay(A.state(A.q("SELECT * FROM invoices WHERE id=?", (i,), one=True)))
+def txt(h_): return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", h_.replace("&#39;", "'")))
+E1_ = cc_invoice(); h_ = page_of(E1_); assert "I've sent it" in txt(h_) and filled(h_) == 1 and owes(E1_)
+r_ = say(E1_); assert r_.status_code == 302 and [(x_["status"], x_["amount_cents"]) for x_ in said_of(E1_)] == [("open", 33900)] and any("Client says they sent $339.00 by e-Transfer" in e for e in events(E1_))
+h_ = page_of(E1_); assert "Thank you. We're watching for it." in txt(h_) and "$339.00" in h_ and "Amount due" not in h_ and 'id="pay-card"' not in h_ and 'class="steps"' not in h_ and "How to pay" not in h_ and not owes(E1_)
+assert row(E1_)["status"] == "sent" and row(E1_)["paid_cents"] == 0 and bal(E1_) == 34917                          # it isn't a Payment
+say(E1_); assert len(said_of(E1_)) == 1                                                                             # pressing twice changes nothing
+assert anon.post(f"/i/{row(E1_)['token']}/helcim/start", json={}).status_code == 400                                # no card payment on top
+d_, _ = pdf_of(f"/i/{row(E1_)['token']}/pdf", anon); assert not any("By e-Transfer" in k for k, _, _ in d_["totals"])
+pv = get(f"/invoices/{E1_}/email-preview"); assert "no need to pay again" in pv and "View and pay" not in pv
+say(E1_, "undo"); assert said_of(E1_)[0]["status"] == "taken back" and owes(E1_) and "Amount due" in page_of(E1_) and 'class="steps"' in page_of(E1_)
+say(E1_); assert not owes(E1_)
+# staff: first in line, one click records it, or it hasn't arrived
+h_ = get("/"); assert txt(h_).index("Says they sent $339.00 by e-Transfer") < txt(h_).index("Not sent yet") and "Check and record" in h_
+vw = get(f"/invoices/{E1_}"); assert "Check for an e-Transfer" in vw and "It arrived: record $339.00" in vw and "Waiting for payment" not in vw and len([b for b in re.findall(r'class="(btn(?: [^"]*)?)"', vw.split("<main")[1]) if "ghost" not in b and "outline" not in b]) == 1
+post(f"/invoices/{E1_}/etransfer-not-arrived", {}); assert said_of(E1_)[-1]["status"] == "not arrived" and owes(E1_) and "Check for an e-Transfer" not in get(f"/invoices/{E1_}")
+say(E1_); r_ = payit(E1_, "339.00"); assert r_["status"] == "paid" and said_of(E1_)[-1]["status"] == "arrived" and "Says they sent" not in get("/").split("inv-list")[0].replace(row(E1_)["number"], "")
+# after 3 days they're asked again, and it's still shown to staff
+E2_ = cc_invoice(); say(E2_)
+with A.app.app_context(): A.x("UPDATE etransfer_sent SET at='2026-01-02 15:00:00' WHERE invoice_id=?", (E2_,))
+h_ = page_of(E2_); assert owes(E2_) and "It hasn't arrived yet" in txt(h_) and 'class="steps"' in h_ and "more than 3 days" in get(f"/invoices/{E2_}")
+say(E2_); assert [x_["status"] for x_ in said_of(E2_)] == ["said again", "open"] and not owes(E2_)
+# other ways it ends: paid otherwise, void, back to draft
+for how_ in ("card", "void"):
+    E3_ = cc_invoice(); say(E3_)
+    if how_ == "card": payit(E3_, "349.17", "Helcim (card)")
+    else: post(f"/invoices/{E3_}/status", {"action": "void"})
+    assert said_of(E3_)[-1]["status"] == "closed" and "Check for an e-Transfer" not in get(f"/invoices/{E3_}")
+# not for staff looking at a preview, drafts, paid ones, with e-Transfer off, unknown links; at most 10 times
+E4_ = cc_invoice(); say(E4_, cl_=c); assert said_of(E4_) == [] and "only your client" in txt(get(f"/i/{row(E4_)['token']}")).lower()
+say(dr_); say(E1_); assert said_of(dr_) == [] and len(said_of(E1_)) == 3 and anon.post("/i/nope/etransfer", data={"action": "sent"}).status_code == 404
+with A.app.app_context(): A.save_settings({"etransfer_enabled": "0"})
+say(E4_); assert said_of(E4_) == []
+with A.app.app_context(): A.save_settings({"etransfer_enabled": "1"})
+for _ in range(12): say(E4_); say(E4_, "undo")
+assert len(said_of(E4_)) == 10
+# Reminders wait, then continue
+E5_ = cc_invoice()
+with A.app.app_context(): A.x("UPDATE invoices SET due_date=?, sent_at='2026-01-01 12:00:00', client_email='e5@x.ca', reminders='[1]' WHERE id=?", ((A.today() - _dt.timedelta(days=1)).isoformat(), E5_))
+def late_ids():
+    with A.app.test_request_context(): return [i_["id"] for i_ in A.to_remind("1=1", [], A.today())]
+assert E5_ in late_ids(); say(E5_); assert E5_ not in late_ids(); say(E5_, "undo"); assert E5_ in late_ids()
+# staff are told once, by email
+sent_ = []
+with mock.patch.object(A, "smtp_ready", lambda: True), mock.patch.object(A, "send_email", lambda to, subject, body, **k: sent_.append((to, subject, body))):
+    with A.app.app_context(): A.x("UPDATE etransfer_sent SET notified=1")
+    say(E5_)
+    with A.app.test_request_context(): A.tell_about_etransfers(); A.tell_about_etransfers()
+assert sent_ and len({t_ for t_, _, _ in sent_}) == len(sent_) and all("e-Transfer to check" in s_ and "$339.00" in s_ and f"/invoices/{E5_}" in b_ for _, s_, b_ in sent_)
+say(E5_, "undo")
+os.environ.pop("HELCIM_API_TOKEN"); print("E-TRANSFER SENT TESTS PASSED")
+
+# --- reminding every late client at once: each one once, only those who should get it ---
+for n_ in range(3):
+    i_ = cc_invoice()
+    with A.app.app_context(): A.x("UPDATE invoices SET due_date=?, client_email=? WHERE id=?", ((A.today() - _dt.timedelta(days=5 + n_)).isoformat(), f"late{n_}@x.ca", i_))
+ids_ = late_ids(); assert len(ids_) >= 3
+with mock.patch.object(A, "smtp_ready", lambda: True):
+    assert f"all {len(ids_)} a reminder" in txt(get("/?f=overdue")) and "remind-late" not in get("/?f=open")
+    assert "remind-late" not in get("/") and f"Emailing {len(ids_)} reminders" in (post("/invoices/remind-late", {}) and txt(get("/?f=overdue")))
+out_ = []
+def fake_send(inv, to, kind="invoice", **k):
+    if to == "late1@x.ca" and not out_.count("boom"): out_.append("boom"); raise OSError("mailbox full")
+    out_.append((inv["id"], to, kind))
+with mock.patch.object(A, "send_invoice_email", fake_send):
+    with A.app.test_request_context(): first_ = A.send_hand_reminders(ids_, "Vincent", A.today()); again_ = A.send_hand_reminders(ids_, "Vincent", A.today())
+assert len(first_) == len(ids_) - 1 and len(again_) == 1 and len({o_[0] for o_ in out_ if o_ != "boom"}) == len(ids_) == len([o_ for o_ in out_ if o_ != "boom"]) and all(o_[2] == "overdue" for o_ in out_ if o_ != "boom")
+assert late_ids() == [] and any("Reminder emailed to late0@x.ca by Vincent" in e for e in events(ids_[-1]) + events(ids_[0]) + events(ids_[1]) + [e for i_ in ids_ for e in events(i_)])
+with mock.patch.object(A, "smtp_ready", lambda: True): post("/invoices/remind-late", {}); assert "Nobody to remind" in txt(get("/?f=overdue")) and 'action="/invoices/remind-late"' not in get("/?f=overdue")
+with A.app.app_context():
+    nm_ = A.q("SELECT number FROM invoices WHERE id=?", (ids_[0],), one=True)["number"]
+assert ad_c.post("/invoices/remind-late", data={}).status_code == 400                                              # needs the form's own token
+# sorting
+def order(key):
+    h_ = get(f"/?f=all&sort={key}"); return re.findall(r'<tr onclick[^>]*>\s*<td><a href="/invoices/(\d+)"', h_)
+assert order("new") == sorted(order("new"), key=int, reverse=True) and order("old") == sorted(order("old"), key=int) and order("nonsense") == order("new")
+with A.app.app_context():
+    rows_s = {str(r_["id"]): r_ for r_ in A.q("SELECT * FROM invoices")}
+    owed_ = {k: (A.L.balance(A.L.Invoice.from_row(v)) if v["status"] != "void" else -1) for k, v in rows_s.items()}
+assert [rows_s[k]["client_name"].lower() for k in order("client")] == sorted(rows_s[k]["client_name"].lower() for k in order("client")) and [rows_s[k]["due_date"] for k in order("due")] == sorted(rows_s[k]["due_date"] for k in order("due"))
+assert [owed_[k] for k in order("owed")] == sorted((owed_[k] for k in order("owed")), reverse=True) and 'sort=owed" aria-current="true"' in get("/?f=all&sort=owed") and "f=paid&sort=owed" in get("/?f=all&sort=owed")
+print("REMIND ALL + SORT TESTS PASSED")
+
+# --- the rest of the review ---
+st_ = get("/settings"); secs_ = list(A.SETTINGS_SECTIONS)
+assert re.findall(r'<a href="#(\w+)">', st_.split("side-nav")[1].split("</nav>")[0]) == secs_ and all(f'id="{s_}" data-section="{s_}"' in st_ for s_ in secs_)
+assert not re.search(r'<section class="card"(?! id="\w+" data-section| data-section)', st_)                          # every card belongs to a section
+assert post("/settings", dict(base, section="payments")).headers["Location"].endswith("/settings#payments") and post("/settings", dict(base, section="//evil.example")).headers["Location"].endswith("/settings") and post("/settings", base).headers["Location"].endswith("/settings")
+js_ = open(os.path.join(sd_, "app.js")).read(); css = open(os.path.join(sd_, "style.css")).read(); assert js_.index("Settings: one section at a time") < js_.index("// Form errors") and "'invalid'" in js_
+assert not re.search(r"#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b(?!-)", css.split("* { box-sizing: border-box; }")[1])     # colors come from the list at the top
+assert "font-size: 1rem; line-height" in css and not re.search(r"font-size: (?!12px)\d+px", css)                            # all text follows the reader's size (12px: print)
+assert not re.search(r"\((?:max|min)-width: \d+px\)", css) and "border-left" not in re.search(r"\.howto, \.notes \{[^}]*", css)[0] and ".card table.list { border: 0;" in css
+used_ = set(re.findall(r"var\((--[\w-]+)", css)) - {"--accent", "--accent-strong"}; assert used_ <= set(re.findall(r"(--[\w-]+):", css.split("* { box-sizing")[0])), used_
+assert "Each plan" not in get("/billing") and "or that were shared with them" in get("/users") and "incl." not in get("/users") and 'data-label="In"' not in get("/reports") and "phone-only" in get("/clients")
+nb_ = ad_c.get("/billing").get_data(as_text=True); assert nb_.split("<main")[1].count("New monthly billing") == 1 and "Run billing check" not in nb_
+for pg_, words_ in ((f"/invoices/{E2_}", "Recording…"), ("/settings", "Saving…")): assert f'data-busy="{words_}"' in get(pg_)
+assert "dataset.busy" in js_ and 'class="hint sees"' in get("/invoices/new")
+nf_ = anon.get("/i/broken"); assert nf_.status_code == 404 and "We can't find that invoice" in txt(nf_.get_data(as_text=True)) and "mailto:" in nf_.get_data(as_text=True) and "Not found" in c.get("/i/broken").get_data(as_text=True)
+with A.app.test_request_context():
+    rd_ = A.report_data(A.today() - _dt.timedelta(days=400), A.today() + _dt.timedelta(days=400)); assert rd_["tax_net"] == sum(c_ - k_ for _, _, c_, k_ in rd_["taxes"])
+rp_ = get(f"/reports?from={(A.today() - _dt.timedelta(days=400)).isoformat()}&to={(A.today() + _dt.timedelta(days=400)).isoformat()}"); assert f"after credits</span><strong>{A.money(rd_['tax_net'])}</strong>" in rp_
+with A.app.app_context(): A.save_settings({"card_cost": "0"})
+print("REVIEW FIXES TESTS PASSED")

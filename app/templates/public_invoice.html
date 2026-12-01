@@ -66,10 +66,20 @@
     <h2>Your bank payment of {{ bank_pending.amount_cents|money }} is on its way</h2>
     <p>Thank you. There's no need to pay again. Bank payments take a few business days to clear, and this invoice updates once yours does.</p>
   </section>
+{% elif etransfer_on_way(inv.id) %}
+  {% set said = etransfer_on_way(inv.id) %}
+  <section class="pay-panel lift no-print has-check said" role="status">
+    <svg class="paid-check sent" viewBox="0 0 60 60" aria-hidden="true"><circle cx="30" cy="30" r="27"/><path d="M15 23h30v19H15zM15 23l15 11 15-11"/></svg>
+    <h2>Thank you. We're watching for it.</h2>
+    <p>You told us you sent <strong>{{ said.amount_cents|money }}</strong> by <span class="nowrap">e-Transfer</span>. We'll mark this invoice paid{% if s.receipts_enabled == '1' %} and email you a receipt{% endif %} when it arrives. There's nothing else to do.</p>
+    <form method="post" action="{{ url_for('client_said_etransfer', token=inv.token) }}"><input type="hidden" name="action" value="undo"><button class="link">I haven't sent it yet</button></form>
+  </section>
 {% else %}
 {% set overdue = display_status(inv) == 'overdue' %}
+{% set waited = etransfer_said(inv.id) %}
 <section class="pay-panel lift no-print" aria-labelledby="due-h">
   {% if just_paid %}<div class="flash ok" role="status">Payment received. Thank you! It's recorded on the invoice below.</div>{% endif %}
+  {% if waited %}<div class="flash warn">You told us on {{ waited.at|shortday }} that you sent {{ waited.amount_cents|money }} by e-Transfer. It hasn't arrived yet. Check with your bank, or pay another way.</div>{% endif %}
   <div class="due-head">
     <div><span id="due-h">Amount due</span><strong>{{ balance|money }}</strong>{% if offer.discount %}<span class="or">or {{ offer.due|money }} by <span class="nowrap">e-Transfer</span></span>{% endif %}</div>
     <span class="when{{ ' danger' if overdue }}">{{ 'Was due' if overdue else 'Due' }} {{ inv.due_date|datefmt }}{% if due_words(inv) %} · {{ due_words(inv)|replace('due ', '')|replace('late', 'ago') }}{% endif %}</span>
@@ -89,6 +99,7 @@
       <div class="et-notes">
         <p class="small muted pre">{{ fill_template(s.etransfer_instructions, inv, true) }}</p>
         <p class="small muted">We mark this invoice paid when your <span class="nowrap">e-Transfer</span> arrives.</p>
+        <form method="post" action="{{ url_for('client_said_etransfer', token=inv.token) }}"><input type="hidden" name="action" value="sent"><button class="btn ghost full" data-busy="Saving…">I've sent it</button></form>
       </div>
       </div>
     </div>
@@ -119,7 +130,7 @@
   <summary class="no-print"><span class="what"><strong>View invoice</strong><span class="sub">{{ (items[0].description.split('\n')[0] ~ (' and ' ~ (items|length - 1) ~ ' more' if items|length > 1 else '')) if items else 'Invoice ' ~ inv.number }} · {{ inv.total_cents|money }}</span></span><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
   <div class="paper">{% include "_doc.html" %}</div>
 </details>
-<script>if (matchMedia('(max-width: 720px)').matches) document.currentScript.previousElementSibling.open = false;</script>
+<script>if (matchMedia('(max-width: 45em)').matches) document.currentScript.previousElementSibling.open = false;</script>
 </div>
 {% endif %}
 {% endblock %}

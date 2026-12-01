@@ -15,8 +15,9 @@ Issued {{ inv.issue_date|datefmt }} · Due {{ inv.due_date|datefmt }}
 {% endfor %}{% for c in credits_of(inv) %}Credit note {{ c.number }}: −{{ c.amount_cents|money }}
 {% endfor %}{% if balance > 0 %}Amount due: {{ balance|money }}{% elif inv.credited_cents or inv.refunded_cents %}Nothing left to pay{% else %}Paid in full{% endif %}
 
-View {% if balance > 0 and not bank_pending %}and pay {% endif %}online: {{ link }}
+View {% if balance > 0 and not bank_pending and not on_way %}and pay {% endif %}online: {{ link }}
 {% if balance > 0 and bank_pending %}Your bank payment of {{ bank_pending.amount_cents|money }} is on its way. There's no need to pay again.
+{% elif balance > 0 and on_way %}You told us you sent {{ on_way.amount_cents|money }} by e-Transfer. There's no need to pay again.
 {% elif balance > 0 and s.etransfer_enabled == '1' %}Pay by Interac e-Transfer:{% if offer.discount %} save {{ offer.discount|money }}.{% endif %} Send {{ offer.due|money }} to {{ etransfer }} and put {{ inv.number }} in the message.
 {% endif %}
 Questions? Reply to this email{% if s.business_email %} or write to {{ s.business_email }}{% endif %}.

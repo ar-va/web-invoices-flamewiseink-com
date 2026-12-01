@@ -39,7 +39,24 @@
 
 <div class="view-grid invoice-grid">
   <div class="no-print side-next">
-    {% if inv.status in ('draft', 'sent', 'partial') and not bank_pending %}
+    {% set said = etransfer_said(inv.id) if inv.status in ('sent', 'partial') and balance > 0 else none %}
+    {% if said %}
+    <div class="card next">
+      <h2>Check for an e-Transfer</h2>
+      <p class="small">{{ inv.client_name }} says they sent {{ said.amount_cents|money }} on {{ said.at|localtime }}.{% if etransfer_on_way(inv.id) %} They aren't asked to pay again, and Reminders wait 3 days.{% else %} It's been more than 3 days, so they're asked to pay again.{% endif %}</p>
+      <div class="btn-col">
+        {% if 'record_payment' in acts %}
+        <form method="post" action="{{ url_for('payment_add', iid=inv.id) }}">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="amount" value="{{ said.amount_cents|plain_money }}"><input type="hidden" name="method" value="e-Transfer"><input type="hidden" name="paid_on" value="{{ today }}">
+          <button class="btn full" data-busy="Recording…">It arrived: record {{ said.amount_cents|money }}</button>
+        </form>
+        <form method="post" action="{{ url_for('etransfer_not_arrived', iid=inv.id) }}">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="btn ghost full">It hasn't arrived</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+    {% elif inv.status in ('draft', 'sent', 'partial') and not bank_pending %}
     <div class="card next">
       <h2>{% if inv.status == 'draft' %}Next: send it to {{ inv.client_name }}{% elif late %}Next: follow up{% else %}Waiting for payment{% endif %}</h2>
       <p class="small">{% if inv.status == 'draft' %}They'll get the invoice and a link to pay. Until then the link says it's being updated.{% elif late %}{{ balance|money }} is {{ due_words(inv) }}. Send a short, friendly reminder.{% else %}{{ balance|money }} is {{ due_words(inv) }}.{% if not inv.viewed_at %} The client hasn't opened the link yet.{% endif %}{% endif %}</p>
@@ -47,8 +64,8 @@
       <form method="post" action="{{ url_for('invoice_email', iid=inv.id) }}">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
         <label>Email to <input type="email" name="to" value="{{ inv.client_email or '' }}" placeholder="client@email.com" required></label>
-        {% if late %}<input type="hidden" name="kind" value="overdue"><button class="btn full">Email a reminder</button>
-        {% else %}<button class="btn full {{ '' if inv.status == 'draft' else 'outline' }}">{{ 'Email the invoice' if inv.status == 'draft' else 'Email it again' }}</button>{% endif %}
+        {% if late %}<input type="hidden" name="kind" value="overdue"><button class="btn full" data-busy="Sending…">Email a reminder</button>
+        {% else %}<button class="btn full {{ '' if inv.status == 'draft' else 'outline' }}" data-busy="Sending…">{{ 'Email the invoice' if inv.status == 'draft' else 'Email it again' }}</button>{% endif %}
       </form>
       {% else %}
       <a class="btn full {{ '' if inv.status == 'draft' else 'outline' }}" href="mailto:{{ inv.client_email or '' }}?subject={{ mail_subject|urlencode }}&body={{ mail_text|urlencode }}">Open in email app</a>
@@ -88,7 +105,7 @@
     <summary class="no-print"><span class="what"><strong>View invoice</strong><span class="sub">{{ inv.number }} · {{ inv.total_cents|money }}</span></span><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
     <div class="paper">{% include "_doc.html" %}</div>
   </details>
-  <script>if (matchMedia('(max-width: 720px)').matches) document.currentScript.previousElementSibling.open = false;</script>
+  <script>if (matchMedia('(max-width: 45em)').matches) document.currentScript.previousElementSibling.open = false;</script>
   <div class="no-print side">
     <div class="card">
       <h2>Share</h2>
@@ -101,13 +118,13 @@
             {% if smtp and (inv.status in ('paid', 'void') or bank_pending) and 'email' in acts %}
             <form method="post" action="{{ url_for('invoice_email', iid=inv.id) }}">
               <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-              <div class="copy-row"><input type="email" name="to" value="{{ inv.client_email or '' }}" aria-label="Email to" required><button class="btn small ghost">Email</button></div>
+              <div class="copy-row"><input type="email" name="to" value="{{ inv.client_email or '' }}" aria-label="Email to" required><button class="btn small ghost" data-busy="Sending…">Email</button></div>
             </form>
             {% endif %}
             {% if smtp and late %}
             <form method="post" action="{{ url_for('invoice_email', iid=inv.id) }}">
               <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="to" value="{{ inv.client_email or '' }}">
-              <button class="btn ghost small full" {% if not inv.client_email %}disabled{% endif %}>Email the invoice again</button>
+              <button class="btn ghost small full" data-busy="Sending…" {% if not inv.client_email %}disabled{% endif %}>Email the invoice again</button>
             </form>
             {% endif %}
             <a class="btn ghost small" href="{{ url_for('invoice_email_preview', iid=inv.id) }}" target="_blank" rel="noopener">Preview email</a>
@@ -132,7 +149,7 @@
         <input type="hidden" name="receipt_form" value="1">
         <label class="check"><input type="checkbox" name="send_receipt" value="1" checked> Email a receipt to {{ inv.client_email }}</label>
         {% endif %}
-        <button class="btn outline full">Save payment</button>
+        <button class="btn outline full" data-busy="Saving…">Save payment</button>
       </form>
     {% if inv.status == 'draft' %}</div></details>{% else %}</div>{% endif %}
     {% endif %}
@@ -149,7 +166,7 @@
           {% if p.receipt %}<div class="small muted">Receipt {{ {'sent': 'emailed', 'due': 'on its way', 'sending': 'on its way', 'failed': 'failed', 'skipped': 'not sent'}.get(p.receipt, '') }}</div>{% endif %}
           {% if smtp and inv.client_email %}
           <form method="post" action="{{ url_for('payment_receipt', iid=inv.id, pid=p.id) }}" class="inline">
-            <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="link small">{{ 'Email receipt again' if p.receipt == 'sent' else 'Email receipt' }}<span class="sr-only"> for {{ p.amount_cents|money }}</span></button>
+            <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="link small" data-busy="Sending…">{{ 'Email receipt again' if p.receipt == 'sent' else 'Email receipt' }}<span class="sr-only"> for {{ p.amount_cents|money }}</span></button>
           </form>
           {% endif %}
           {% if p.note %}<div class="small muted">{{ p.note }}</div>{% endif %}

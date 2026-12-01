@@ -30,16 +30,29 @@
 <div class="toolbar">
   <nav class="tabs" aria-label="Filter invoices">
     {% for key, label, n in [('open','Open',none),('overdue','Overdue',stats.overdue),('draft','Drafts',stats.drafts),('sent','Sent',none),('partial','Partly paid',none),('paid','Paid',none),('void','Void',none),('all','All',none)] %}
-      <a href="?f={{ key }}{% if search %}&q={{ search|urlencode }}{% endif %}" {% if f == key %}class="active" aria-current="page"{% endif %}>{{ label }}{% if n %} <span class="n">{{ n }}</span>{% endif %}</a>
+      <a href="?f={{ key }}{% if search %}&q={{ search|urlencode }}{% endif %}{% if sort != 'new' %}&sort={{ sort }}{% endif %}" {% if f == key %}class="active" aria-current="page"{% endif %}>{{ label }}{% if n %} <span class="n">{{ n }}</span>{% endif %}</a>
     {% endfor %}
   </nav>
   <form class="search" method="get" role="search">
     <input type="hidden" name="f" value="all">
-    <input type="search" name="q" value="{{ search }}" placeholder="Search number, client, email" aria-label="Search invoices by number, client or email">
+    <input type="search" name="q" value="{{ search }}" placeholder="Search invoices" aria-label="Search invoices by number, client or email">
   </form>
+  <details class="menu">
+    <summary class="btn small ghost"><span><span class="sr-only">Invoices: </span>Sort: {{ sorts[sort][0] }}</span></summary>
+    <div class="menu-panel right">
+      {% for key, (label, _) in sorts.items() %}<a href="?f={{ f }}{% if search %}&q={{ search|urlencode }}{% endif %}&sort={{ key }}" {% if key == sort %}aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+    </div>
+  </details>
   {% if sees_all() %}<a class="muted small" href="{{ url_for('export_csv') }}">Export CSV</a>{% endif %}
 </div>
 
+{% if remindable %}
+<form method="post" action="{{ url_for('remind_late') }}" class="remind-all" onsubmit="return confirm('Email a reminder to {{ remindable }} client{{ 's' if remindable != 1 }}?')">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <button class="btn outline" data-busy="Sending…">Email {{ 'all ' ~ remindable ~ ' a' if remindable > 1 else 'a' }} reminder</button>
+  <span class="small muted">Leaves out anyone reminded in the last 20 hours or with a payment on its way.</span>
+</form>
+{% endif %}
 {% if invoices %}
 <table class="list cards inv-list">
   <thead><tr><th scope="col">Invoice</th><th scope="col">Client</th><th scope="col">Due</th><th scope="col" class="r">Total</th><th scope="col" class="r">Balance</th><th scope="col">Status</th>{% if sees_all() %}<th scope="col">By</th>{% endif %}</tr></thead>

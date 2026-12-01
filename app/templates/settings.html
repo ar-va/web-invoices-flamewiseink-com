@@ -2,15 +2,16 @@
 {% block title %}Settings{% endblock %}
 {% block content %}
 <h1>Settings</h1>
-<div class="with-nav">
+<div class="with-nav settings-pages">
 <nav class="side-nav" aria-label="Settings sections">
-  {% for id, label in [('business', 'Business'), ('look', 'Look'), ('defaults', 'Invoice defaults'), ('payments', 'Payments'), ('email', 'Email sending'), ('message', 'Email message'), ('receipts', 'Receipts'), ('reminders', 'Reminders'), ('backups', 'Backups')] %}<a href="#{{ id }}">{{ label }}</a>{% endfor %}
+  {% for id, label in SETTINGS_SECTIONS.items() %}<a href="#{{ id }}">{{ label }}</a>{% endfor %}
 </nav>
 <div>
 <form method="post" enctype="multipart/form-data" class="settings" data-guard>
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="section" value="">
 
-  <section class="card" id="business">
+  <section class="card" id="business" data-section="business">
     <h2>Business</h2>
     <div class="grid2">
       <label>Business name <input name="business_name" value="{{ s.business_name }}" required></label>
@@ -26,7 +27,7 @@
     </div>
   </section>
 
-  <section class="card" id="look">
+  <section class="card" id="look" data-section="look">
     <h2>Look</h2>
     <div class="grid2">
       <div>
@@ -42,7 +43,7 @@
     </div>
   </section>
 
-  <section class="card" id="defaults">
+  <section class="card" id="defaults" data-section="defaults">
     <h2>Invoice defaults</h2>
     <div class="grid3">
       <label>Number prefix <input name="invoice_prefix" value="{{ s.invoice_prefix }}"></label>
@@ -59,7 +60,7 @@
     <p class="small muted">Lines you add often are on the <a href="{{ url_for('catalog_page') }}">Saved items</a> page.</p>
   </section>
 
-  <section class="card" id="payments">
+  <section class="card" id="payments" data-section="payments">
     <h2>Payments</h2>
     <div class="grid2">
       <div>
@@ -100,7 +101,7 @@
     </div>
   </section>
 
-  <section class="card" id="email">
+  <section class="card" id="email" data-section="email">
     <h2>Email sending</h2>
     <p class="small">Status:
       {% if smtp %}<span class="badge paid">ready</span>{% else %}<span class="badge draft">not set up</span> Invoices can still be sent with "Open in email app".{% endif %}</p>
@@ -120,7 +121,7 @@
     {% endif %}
   </section>
 
-  <section class="card" id="message">
+  <section class="card" id="message" data-section="message">
     <h2>Email message</h2>
     <label>Subject <input name="email_subject" value="{{ s.email_subject }}"></label>
     <label>Body <textarea name="email_body" rows="8">{{ s.email_body }}</textarea></label>
@@ -129,7 +130,7 @@
     <label class="check"><input type="checkbox" name="attach_pdf" {% if s.attach_pdf == '1' %}checked{% endif %}> Attach the invoice as a PDF</label>
   </section>
 
-  <section class="card" id="receipts">
+  <section class="card" id="receipts" data-section="receipts">
     <h2>Receipts</h2>
     <label class="check"><input type="checkbox" name="receipts_enabled" {% if s.receipts_enabled == '1' %}checked{% endif %}> Email clients a receipt when a payment is recorded</label>
     <p class="small muted">You can leave it out for a single payment when you record it. Card and bank payments send one by themselves.</p>
@@ -138,7 +139,7 @@
     <p class="small muted">Placeholders: {payment} {payment_method} {payment_date} {client} {number} {balance} {business}</p>
   </section>
 
-  <section class="card" id="reminders">
+  <section class="card" id="reminders" data-section="reminders">
     <h2>Reminders</h2>
     <input type="hidden" name="reminders_form" value="1">
     <label class="check"><input type="checkbox" name="reminders_enabled" {% if s.reminders_enabled == '1' %}checked{% endif %}> Email clients these reminders by default until they've paid</label>
@@ -160,12 +161,12 @@
     <p class="small muted">The invoice summary and pay button are added below the message. Placeholders: {client} {number} {amount} {balance} {total} {due_date} {link} {email} {business}</p>
   </section>
 
-  <div class="savebar"><div class="sum"><span>Changes apply after you save</span></div><button class="btn">Save settings</button></div>
+  <div class="savebar"><div class="sum"><span>Changes apply after you save</span></div><button class="btn" data-busy="Saving…">Save settings</button></div>
 </form>
-<div style="height:1.5rem"></div>
+<div class="gap"></div>
 
 {% if s.helcim_fee == '1' and helcim_token %}
-<section class="card">
+<section class="card" data-section="payments">
   <h2>Check the card fee</h2>
   <form method="post" action="{{ url_for('settings_check_fee') }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
@@ -175,7 +176,7 @@
 </section>
 {% endif %}
 
-<section class="card" id="backups">
+<section class="card" id="backups" data-section="backups">
   <h2>Backups</h2>
   <p class="small">Nightly backup:
     {% if backup.problem %}<span class="badge overdue">not working</span> {{ backup.problem }}.
@@ -194,12 +195,12 @@
   {% endif %}
 </section>
 
-<section class="card">
+<section class="card" data-section="email">
   <h2>Send a test email</h2>
   <form method="post" action="{{ url_for('settings_test_email') }}" class="copy-row">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="email" name="to" value="{{ current_user().email }}" aria-label="Send the test to">
-    <button class="btn small ghost">Send test</button>
+    <button class="btn small ghost" data-busy="Sending…">Send test</button>
   </form>
   <p class="small muted">Uses the saved settings, so save first.</p>
 </section>

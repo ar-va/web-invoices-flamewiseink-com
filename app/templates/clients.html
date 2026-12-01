@@ -8,7 +8,7 @@
       <input type="search" name="q" value="{{ search }}" placeholder="Search name, email, phone" aria-label="Search clients by name, email or phone">
     </form>
     {% if clients %}
-    <table class="list compact cards">
+    <table class="list compact cards client-list">
       <thead><tr><th scope="col">Name</th><th scope="col">Contact</th><th scope="col" class="r">Invoices</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
       <tbody>
       {% for c in clients %}
@@ -19,8 +19,11 @@
           <td data-label="Invoices" class="r">{{ c.invoice_count }}</td>
           <td class="r plain"><div class="btn-row" style="justify-content:flex-end;flex-wrap:nowrap">
             <a class="btn small ghost" href="{{ url_for('invoice_new', client_id=c.id) }}">New invoice<span class="sr-only"> for {{ c.name }}</span></a>
-            <a class="btn small ghost" href="{{ url_for('plan_new', client_id=c.id) }}">Monthly<span class="sr-only"> billing for {{ c.name }}</span></a>
-            {% if sees_all() %}<a class="btn small ghost" href="{{ url_for('client_edit', cid=c.id) }}">Edit<span class="sr-only"> {{ c.name }}</span></a>{% endif %}
+            <a class="btn small ghost wide-only" href="{{ url_for('plan_new', client_id=c.id) }}">Monthly<span class="sr-only"> billing for {{ c.name }}</span></a>
+            {% if sees_all() %}<a class="btn small ghost wide-only" href="{{ url_for('client_edit', cid=c.id) }}">Edit<span class="sr-only"> {{ c.name }}</span></a>{% endif %}
+            <details class="menu phone-only"><summary class="btn small ghost">More<span class="sr-only"> for {{ c.name }}</span></summary>
+              <div class="menu-panel right"><a href="{{ url_for('plan_new', client_id=c.id) }}">Monthly billing</a>{% if sees_all() %}<a href="{{ url_for('client_edit', cid=c.id) }}">Edit client</a>{% endif %}</div>
+            </details>
           </div></td>
         </tr>
       {% endfor %}

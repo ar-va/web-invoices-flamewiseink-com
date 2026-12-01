@@ -20,7 +20,7 @@
 <title>{% if get_flashed_messages(category_filter=['error']) %}Error: {% endif %}{% block title %}Invoices{% endblock %} · {{ s.business_name }}</title>
 <link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='fonts/open-sans-latin.woff2') }}">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='fonts/montserrat-latin.woff2') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=15">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=16">
 <style>:root{--accent: {{ s.accent_color }};--accent-strong: {{ accent_strong }};}</style>
 {% block head %}{% endblock %}
 </head>
@@ -86,7 +86,7 @@
   {% block content %}{% endblock %}
 </main>
 <div class="sr-only" role="status" aria-live="polite" id="announce"></div>
-<script src="{{ url_for('static', filename='app.js') }}?v=15"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=16"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

@@ -34,15 +34,16 @@ class Invoice:
     owner_id: int | None     # account that created it
     shared_with: frozenset = frozenset()   # Advertising accounts it was shared with
     bank_pending: bool = False             # a Bank payment is on its way (not a Payment yet)
+    etransfer_on_way: bool = False         # the Client said they sent an e-Transfer in the last few days (not a Payment yet)
     credit_cents: int = 0                  # e-Transfer discount given (settles the Invoice, isn't money received)
     refunded_cents: int = 0                # money given back
     credited_cents: int = 0                # Credit notes: no longer owed
 
     @classmethod
-    def from_row(cls, row, shared_with=frozenset(), bank_pending=False):
+    def from_row(cls, row, shared_with=frozenset(), bank_pending=False, etransfer_on_way=False):
         return cls(status=row["status"], total_cents=row["total_cents"], paid_cents=row["paid_cents"],
                    due_date=row["due_date"], owner_id=row["created_by"], shared_with=frozenset(shared_with),
-                   bank_pending=bool(bank_pending),
+                   bank_pending=bool(bank_pending), etransfer_on_way=bool(etransfer_on_way),
                    **{k: row[k] for k in ("credit_cents", "refunded_cents", "credited_cents") if k in row.keys()})
 
 
@@ -111,7 +112,7 @@ def display_status(inv: Invoice, today: date) -> str:
 
 def client_should_pay(inv: Invoice) -> bool:
     """Money is owed and none is on its way: show how to pay, and send Reminders."""
-    return inv.status in OPEN_STATUSES and balance(inv) > 0 and not inv.bank_pending
+    return inv.status in OPEN_STATUSES and balance(inv) > 0 and not inv.bank_pending and not inv.etransfer_on_way
 
 
 def client_can_pay_online(inv: Invoice) -> bool:

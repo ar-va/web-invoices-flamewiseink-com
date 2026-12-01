@@ -9,7 +9,7 @@ Flask + SQLite, runs on a Ugreen NAS via Portainer, public at https://invoices.f
 - Push to `main` deploys to production automatically (see "How updates ship"). Run all tests before pushing.
 - Never commit secrets. Passwords, the Helcim token and SMTP settings live in the app's Settings page (stored in the database on the NAS) or in Portainer environment variables.
 - Customer-facing copy says "Flame Wise Tattoo Collective", never "Flame Wise Ink".
-- Use the words in `GLOSSARY.md` (Invoice, Client, Shipping, Card cost, e-Transfer discount, Payment, Refund, Credit note, Receipt, Bank payment on its way, Balance, Reminder, Monthly billing, Billing period, Shared, Saved item, roles).
+- Use the words in `GLOSSARY.md` (Invoice, Client, Shipping, Card cost, e-Transfer discount, Payment, Refund, Credit note, Receipt, Bank payment on its way, e-Transfer on its way, Balance, Reminder, Monthly billing, Billing period, Shared, Saved item, roles).
 - Tests must not depend on today's date (use `A.today()` / `A.now_iso()` in `tests/test_app.py`).
 - The Dockerfile copies `app/*.py`; any new Python module must live in `app/`.
 - Card-payment routes (`/i/<token>/helcim/*`) must always answer JSON and never use HTTP 502/504 (Cloudflare replaces those with its own page).
@@ -53,7 +53,11 @@ Only changes under `app/`, `tests/` or the workflow trigger a build. Roll back b
 - `app/billing.py` – monthly billing period dates (pure; tests in `tests/test_billing.py`).
 - `app/backup.py` – nightly encrypted backups to R2, schedule rules, restore command (no Flask; tests in `tests/test_backup.py`). `BACKUP_…` values come only from Portainer, never the database. Keep old backups readable: never change the `FWBK1` format, add a new one.
 - `app/reminders.py` – which Reminders an invoice gets and when (pure; tests in `tests/test_reminders.py`). `invoices.reminders` is NULL when it follows Settings, otherwise its own list (empty = none). `run_reminders()` in `app.py` claims each one in `reminders_sent` before emailing, so it can't go out twice.
-- Bank payments on their way are in `pending_bank` (`app.py`): check `bank_pending()` before asking a client for money.
+- Bank payments on their way are in `pending_bank` (`app.py`): check `bank_pending()` before asking a client for money. e-Transfers on their way are in `etransfer_sent`: `etransfer_on_way()` while it's recent (no asking, no Reminders), `etransfer_said()` for staff until it's answered. `L.client_should_pay()` covers both.
+- Reminding every late client (`remind_late`): each is claimed in `hand_reminders` before emailing, so it can't go out twice in a day.
+- Settings: one form, one section shown at a time by `app.js`; saving saves every section. A new card needs `data-section`.
+- Colors: only in the list at the top of `style.css` (a test checks). Breakpoints are in em, so they follow the reader's text size.
+- Buttons that take a moment: `data-busy="Sending…"` on the submit button.
 - Totals: use `invoice_totals()` for invoices (includes shipping), `compute_totals()` only for monthly billing, which has none.
 - Balance: always `L.balance()` (total − credit notes − (payments − refunds) − `credit_cents`, the e-Transfer discount given); `OWED_SQL` is the same sum in SQL. `etransfer_offer(inv)` gives what an e-Transfer would cost. Never store a discount as a payment.
 - Card cost: `raised()` in `app.py`, the same sum in `recalc()` in `app.js`. `items.base_cents` is what staff typed (NULL: same as `unit_cents`), `items.unit_cents` what the client sees; forms always show the base, so it's never added twice. `recurring_items.unit_cents` is the base and `plan_items()` adds it. Fixed on each invoice (`card_cost`) and each monthly billing. `etransfer_offer()` takes it off again, tax included; `payments.discount_tax_cents` is the tax part, credited in Reports. Don't combine it with `helcim_fee`: card clients would pay both.

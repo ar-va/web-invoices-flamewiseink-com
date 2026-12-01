@@ -43,7 +43,7 @@ document.addEventListener('click', async (e) => {
 (function () {
   const inv = document.querySelector('details.inv');
   if (!inv) return;
-  const phone = matchMedia('(max-width: 720px)');
+  const phone = matchMedia('(max-width: 45em)');
   phone.addEventListener('change', () => { if (!phone.matches) inv.open = true; });
   let folded = false;
   addEventListener('beforeprint', () => { folded = !inv.open; inv.open = true; });
@@ -119,6 +119,8 @@ function initInvoiceForm() {
       const q = tr.querySelector('input[name=item_qty]').value.trim() === '' ? 1 : num(tr.querySelector('input[name=item_qty]').value);
       const base = Math.round(num(tr.querySelector('input[name=item_price]').value) * 100), unit = raise(base);
       const amt = Math.round(q * unit), own = Math.round(q * base);
+      const sees = tr.querySelector('.sees');
+      sees.hidden = unit === base; sees.textContent = 'Client sees ' + fmtMoney(unit);
       tr.querySelector('.amt').textContent = fmtMoney(amt);
       sub += amt; baseSub += own;
       if (tr.querySelector('.tax-box').checked) { taxable += amt; baseTaxable += own; }
@@ -396,6 +398,32 @@ async function readJson(r) {
     : `The server answered with a web page instead of the payment details (HTTP ${r.status}${title ? ': ' + title.trim() : ''}). Please use e-Transfer for now.`);
 }
 
+// Settings: one section at a time. Without JavaScript they're all on the page. Saving always saves every section.
+(function () {
+  const root = document.querySelector('.settings-pages');
+  if (!root) return;
+  const parts = [...root.querySelectorAll('[data-section]')], links = [...document.querySelectorAll('.side-nav a')];
+  const names = links.map(a => a.hash.slice(1)), field = root.querySelector('input[name=section]');
+  const show = (name, focus) => {
+    parts.forEach(el => { el.hidden = el.dataset.section !== name; });
+    links.forEach(a => (a.hash === '#' + name ? a.setAttribute('aria-current', 'true') : a.removeAttribute('aria-current')));
+    root.querySelector('.savebar').hidden = !root.querySelector('form.settings [data-section="' + name + '"]');
+    field.value = name;
+    if (focus) { const h = parts.find(el => el.dataset.section === name).querySelector('h2'); h.tabIndex = -1; h.focus({ preventScroll: true }); scrollTo(0, 0); }
+  };
+  root.classList.add('on');
+  root.showFor = el => { const p = el && el.closest('[data-section]'); if (p && p.hidden) show(p.dataset.section); };
+  const fromHash = focus => {
+    const id = location.hash.slice(1), el = id && document.getElementById(id);
+    if (names.includes(id)) show(id, focus); else if (el && el.closest('[data-section]')) root.showFor(el);
+    else show(names[0], false);
+  };
+  links.forEach(a => a.addEventListener('click', e => { e.preventDefault(); history.pushState(null, '', a.hash); show(a.hash.slice(1), true); }));
+  addEventListener('popstate', () => fromHash(false)); addEventListener('hashchange', () => fromHash(true));
+  root.addEventListener('invalid', e => root.showFor(e.target), true);      // a required field in another section
+  fromHash(false);
+})();
+
 // Form errors: focus the summary, put each message next to its field, open the section it's in
 (function () {
   const box = document.querySelector('.error-summary');
@@ -403,10 +431,14 @@ async function readJson(r) {
   box.querySelectorAll('a[data-field]').forEach((a, n) => {
     const field = document.getElementById(a.dataset.field);
     if (!field) return;
-    const open = () => { const d = field.closest('details'); if (d) d.open = true; };
+    const open = () => {
+      const d = field.closest('details'), pages = field.closest('.settings-pages');
+      if (d) d.open = true;
+      if (pages && (n === 0 || a === document.activeElement)) pages.showFor(field);      // the first problem's section, then the one you pick
+    };
     open();
     a.addEventListener('click', e => {
-      e.preventDefault(); open();
+      e.preventDefault(); a.focus(); open();
       const target = field.matches('input,select,textarea') ? field : (field.querySelector('input:not([type=hidden]),textarea,select') || field);
       target.focus(); target.scrollIntoView({ block: 'center' });
     });
@@ -435,9 +467,15 @@ document.querySelectorAll('form[data-guard]').forEach(f => {
 document.addEventListener('submit', e => {
   const btn = e.submitter;
   if (e.defaultPrevented || !btn || e.target.getAttribute('method') !== 'post') return;   // (a field may be named "method")
-  setTimeout(() => { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }, 0);
+  setTimeout(() => {
+    btn.disabled = true; btn.setAttribute('aria-busy', 'true');
+    if (btn.dataset.busy) { btn.dataset.label = btn.innerHTML; btn.style.minWidth = btn.offsetWidth + 'px'; btn.textContent = btn.dataset.busy; announce(btn.dataset.busy); }
+  }, 0);
 });
-window.addEventListener('pageshow', () => document.querySelectorAll('button[aria-busy]').forEach(b => { b.disabled = false; b.removeAttribute('aria-busy'); }));
+window.addEventListener('pageshow', () => document.querySelectorAll('button[aria-busy]').forEach(b => {
+  b.disabled = false; b.removeAttribute('aria-busy');
+  if (b.dataset.label) { b.innerHTML = b.dataset.label; delete b.dataset.label; b.style.minWidth = ''; }
+}));
 
 /* Toasts confirm what just happened. They never cover the next step: each spot on screen is measured against
    everything in NEXT and the focused field, again after scrolling or moving focus. If every spot would cover

@@ -1,10 +1,13 @@
 {% extends "base.html" %}
 {% block title %}{{ code }}{% endblock %}
 {% block main_class %}narrow{% endblock %}
+{% set client = request.path.startswith('/i/') and not current_user() %}
 {% block content %}
-<div class="card">
-  <h1>{% if code == 404 %}Not found{% elif code == 403 %}No access{% else %}Something went wrong{% endif %}</h1>
-  <p>{% if code == 404 %}This page or invoice doesn't exist.{% elif code == 403 %}Your account can't open this.{% else %}{{ message }}{% endif %}</p>
+<div class="card{{ ' c' if client }}">
+  {% if client %}<img src="{{ url_for('static', filename='logo/mark.svg') }}?v=1" alt="{{ s.business_name }}" width="64" height="78" style="display:block;margin:0 auto 1rem">{% endif %}
+  <h1>{% if client and code == 404 %}We can't find that invoice{% elif code == 404 %}Not found{% elif code == 403 %}No access{% else %}Something went wrong{% endif %}</h1>
+  <p>{% if client and code == 404 %}The link may be incomplete or out of date. Open it again from the email or message we sent you.{% elif code == 404 %}This page or invoice doesn't exist.{% elif code == 403 %}Your account can't open this.{% elif client %}Please try again in a few minutes.{% else %}{{ message }}{% endif %}</p>
+  {% if client and (s.business_email or s.business_phone) %}<p>Still stuck? Contact {{ s.business_name }}{% if s.business_email %} at <a href="mailto:{{ s.business_email }}">{{ s.business_email }}</a>{% endif %}{% if s.business_phone %}{{ ' or' if s.business_email else ' at' }} <a href="tel:{{ s.business_phone|replace(' ', '') }}">{{ s.business_phone }}</a>{% endif %}.</p>{% endif %}
   {% if current_user() %}<a class="btn" href="{{ url_for('dashboard') }}">Back to invoices</a>{% endif %}
 </div>
 {% endblock %}

@@ -40,6 +40,10 @@ _Avoid_: Transaction, deposit (a deposit is a Line item)
 A bank payment a Client started through Helcim that hasn't cleared. It isn't a Payment yet, but the Client isn't asked to pay again and gets no Reminders. It ends when it clears (it becomes a Payment) or doesn't go through (the Client can pay again).
 _Avoid_: Pending payment, processing
 
+**e-Transfer on its way**:
+A Client said they sent an e-Transfer ("I've sent it") that staff haven't recorded. It isn't a Payment. For 3 days the Client isn't asked to pay again and gets no Reminders. It ends when staff record it or say it hasn't arrived, when the Client takes it back, or after the 3 days.
+_Avoid_: Claim, pending e-Transfer
+
 **Reminder**:
 An email sent to the Client automatically about an Invoice with a Balance, a set number of days before, on or after its due date. Never sent for a Draft, Paid or Void Invoice, or while a Bank payment is on its way.
 _Avoid_: Notification, nudge, dunning, chaser

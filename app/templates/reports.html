@@ -17,7 +17,7 @@
 <div class="stats">
   <div class="stat"><span>Received{{ ', after refunds' if r.refunded }}</span><strong>{{ (r.received - r.refunded)|money }}</strong></div>
   <div class="stat"><span>Invoiced</span><strong>{{ r.inv.total|money }}</strong></div>
-  <div class="stat"><span>{{ s.tax_name or 'Tax' }} charged, after credits</span><strong>{{ (r.inv.tax - r.notes.tax)|money }}</strong></div>
+  <div class="stat"><span>{{ s.tax_name or 'Tax' }} charged, after credits</span><strong>{{ r.tax_net|money }}</strong></div>
   <div class="stat {% if aging.total %}{{ 'warn' if aging.groups[1:]|sum(attribute=1) }}{% endif %}"><span>Overdue today</span><strong>{{ aging.groups[1:]|sum(attribute=1)|money }}</strong></div>
 </div>
 
@@ -37,9 +37,9 @@
     <h2>Received</h2>
     {% if r.got %}
     <table class="list compact cards"><caption class="sr-only">Payments by method</caption>
-      <thead><tr><th scope="col">Method</th><th scope="col" class="r">Payments</th><th scope="col" class="r">In</th><th scope="col" class="r">Refunded</th></tr></thead>
-      <tbody>{% for m, g in r.got %}<tr><th scope="row">{{ m }}</th><td data-label="Payments" class="r">{{ g.n }}</td><td data-label="In" class="r">{{ g['in']|money }}</td><td data-label="Refunded" class="r">{{ g.out|money }}</td></tr>{% endfor %}
-      <tr><th scope="row">Total</th><td class="hide-s"></td><td data-label="In" class="r"><strong>{{ r.received|money }}</strong></td><td data-label="Refunded" class="r"><strong>{{ r.refunded|money }}</strong></td></tr></tbody>
+      <thead><tr><th scope="col">Method</th><th scope="col" class="r">Payments</th><th scope="col" class="r">Amount</th><th scope="col" class="r">Refunded</th></tr></thead>
+      <tbody>{% for m, g in r.got %}<tr><th scope="row">{{ m }}</th><td data-label="Payments" class="r">{{ g.n }}</td><td data-label="Amount" class="r">{{ g['in']|money }}</td><td data-label="Refunded" class="r">{{ g.out|money }}</td></tr>{% endfor %}
+      <tr><th scope="row">Total</th><td class="hide-s"></td><td data-label="Amount" class="r"><strong>{{ r.received|money }}</strong></td><td data-label="Refunded" class="r"><strong>{{ r.refunded|money }}</strong></td></tr></tbody>
     </table>
     {% else %}<p class="muted">Nothing received in these days.</p>{% endif %}
   </section>
@@ -62,7 +62,7 @@
 <section class="card">
   <h2>Who owes what, today</h2>
   {% if aging.total %}
-  <div class="grid2">
+  <div class="grid2 apart">
     <table class="list compact cards"><caption class="sr-only">Owed by age</caption>
       <thead><tr><th scope="col">Age</th><th scope="col" class="r">Owed</th></tr></thead>
       <tbody>{% for label, v in aging.groups %}<tr><th scope="row">{{ label }}</th><td data-label="Owed" class="r">{{ v|money }}</td></tr>{% endfor %}<tr><th scope="row">Total</th><td data-label="Owed" class="r"><strong>{{ aging.total|money }}</strong></td></tr></tbody>

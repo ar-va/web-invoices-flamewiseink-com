@@ -65,10 +65,10 @@
     {% for c in credits_of(inv) %}<div class="muted"><span>{% if public %}<a href="{{ url_for('public_credit_pdf', token=inv.token, cid=c.id) }}">Credit note {{ c.number }}</a>{% else %}Credit note {{ c.number }}{% endif %}</span><span>-{{ c.amount_cents|money }}</span></div>{% endfor %}
     {% if payments or inv.credited_cents %}<div class="grand"><span>Balance due</span><span>{{ balance|money }}</span></div>{% endif %}
     {% set offer = etransfer_offer(inv) %}
-    {% if offer.discount and inv.status != 'void' and not bank_pending %}<div class="save"><span>By e-Transfer (save {{ offer.discount|money }}{% if offer.tax %}, {{ inv.tax_name or 'Tax' }} incl.{% endif %})</span><span>{{ offer.due|money }}</span></div>{% endif %}
+    {% if offer.discount and inv.status != 'void' and not bank_pending and not etransfer_on_way(inv.id) %}<div class="save"><span>By e-Transfer (save {{ offer.discount|money }}{% if offer.tax %}, {{ inv.tax_name or 'Tax' }} incl.{% endif %})</span><span>{{ offer.due|money }}</span></div>{% endif %}
   </div>
 
-  {% if balance > 0 and not bank_pending and inv.status != 'void' and (s.etransfer_enabled == '1' or helcim_ready()) %}
+  {% if balance > 0 and not bank_pending and not etransfer_on_way(inv.id) and inv.status != 'void' and (s.etransfer_enabled == '1' or helcim_ready()) %}
   <section class="howto">
     <div class="label">How to pay</div>
     {% if s.etransfer_enabled == '1' %}<div class="pre">{{ fill_template(s.etransfer_instructions, inv, true) }}</div>{% endif %}

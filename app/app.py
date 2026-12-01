@@ -51,9 +51,9 @@ HELCIM_API = os.environ.get("HELCIM_API_URL", "https://api.helcim.com/v2").rstri
 BASE_URL = os.environ.get("BASE_URL", "").rstrip("/")
 
 ROLES = {
-    "admin": ("Admin", "everything, incl. settings and accounts"),
+    "admin": ("Admin", "everything, including settings and accounts"),
     "manager": ("Studio Manager", "all invoices, no settings or accounts"),
-    "advertising": ("Advertising", "only invoices they created"),
+    "advertising": ("Advertising", "invoices they created or that were shared with them"),
 }
 SEE_ALL_ROLES = L.SEES_ALL_ROLES
 OLD_ROLE_NAMES = {"staff": "manager", "artist": "advertising"}
@@ -228,6 +228,13 @@ CREATE TABLE IF NOT EXISTS pending_bank(
   id INTEGER PRIMARY KEY, invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
   helcim_transaction_id TEXT UNIQUE NOT NULL, amount_cents INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL, checked_at TEXT, resolved_at TEXT);
+CREATE TABLE IF NOT EXISTS etransfer_sent(
+  id INTEGER PRIMARY KEY, invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  amount_cents INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open', at TEXT NOT NULL, resolved_at TEXT,
+  notified INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_etransfer_inv ON etransfer_sent(invoice_id);
+CREATE TABLE IF NOT EXISTS hand_reminders(
+  invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, day TEXT NOT NULL, PRIMARY KEY(invoice_id, day));
 CREATE TABLE IF NOT EXISTS reminders_sent(
   id INTEGER PRIMARY KEY, invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
   offset_days INTEGER NOT NULL, due_date TEXT NOT NULL, outcome TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 1,
@@ -593,8 +600,31 @@ def bank_pending(iid):
     return q("SELECT * FROM pending_bank WHERE invoice_id=? AND status='pending' ORDER BY id LIMIT 1", (iid,), one=True)
 
 
+# A client can say they sent an e-Transfer. For this long they aren't asked to pay again and get no Reminders.
+SAID_DAYS = 3
+
+
+def etransfer_said(iid):
+    """What the client last said about an e-Transfer, if staff haven't recorded it or answered, or None."""
+    return q("SELECT * FROM etransfer_sent WHERE invoice_id=? AND status='open' ORDER BY id DESC LIMIT 1", (iid,), one=True)
+
+
+def etransfer_on_way(iid):
+    """The same, while it's recent enough to wait for it."""
+    said = etransfer_said(iid)
+    since = (datetime.now(timezone.utc) - timedelta(days=SAID_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+    return said if said and said["at"] >= since else None
+
+
+def close_etransfer(con, iid, status):
+    con.execute("UPDATE etransfer_sent SET status=?, resolved_at=? WHERE invoice_id=? AND status='open'", (status, now_iso(), iid))
+
+
+app.jinja_env.globals.update(etransfer_said=etransfer_said, etransfer_on_way=etransfer_on_way)
+
+
 def state(inv):
-    return L.Invoice.from_row(inv, shared_with(inv["id"]), bank_pending(inv["id"]))
+    return L.Invoice.from_row(inv, shared_with(inv["id"]), bank_pending(inv["id"]), etransfer_on_way(inv["id"]))
 
 
 def display_status(inv):
@@ -866,8 +896,9 @@ def dashboard():
         where.append("(i.number LIKE ? OR i.client_name LIKE ? OR i.client_email LIKE ?)")
         args += [f"%{search}%"] * 3
 
+    sort = request.args.get("sort") if request.args.get("sort") in SORTS else "new"
     invoices = q(f"""SELECT i.*, u.name AS artist_name FROM invoices i LEFT JOIN users u ON u.id=i.created_by
-                    WHERE {' AND '.join(where)} ORDER BY i.id DESC LIMIT 500""", args)
+                    WHERE {' AND '.join(where)} ORDER BY {SORTS[sort][1]} LIMIT 500""", args)
     bw = " AND ".join(base_where)
     stats = {
         "outstanding": q(f"SELECT COALESCE(SUM({OWED_SQL}),0) v FROM invoices i WHERE {bw} AND status IN ({open_in})", base_args, one=True)["v"],
@@ -881,16 +912,78 @@ def dashboard():
     owed_late = q(f"""SELECT COALESCE(SUM({OWED_SQL}),0) v FROM invoices i
                      WHERE {bw} AND status IN ({open_in}) AND due_date < ?""", base_args + [day.isoformat()], one=True)["v"]
     stats["overdue_cents"] = owed_late
-    return render_template("dashboard.html", invoices=invoices, stats=stats, f=f, search=search,
+    return render_template("dashboard.html", invoices=invoices, stats=stats, f=f, search=search, sort=sort, sorts=SORTS,
+                           remindable=len(to_remind(bw, base_args, day)) if f == "overdue" and smtp_ready() else 0,
                            todo=to_do(bw, base_args, day) if f == "open" and not search else [])
 
 
-def to_do(where, args, day):
-    """What needs someone's attention, most urgent first: late invoices, bank payments on their way, drafts."""
-    open_in = ",".join(f"'{st}'" for st in L.OPEN_STATUSES)
+SORTS = {"new": ("Newest", "i.id DESC"), "due": ("Due first", "i.due_date, i.id DESC"),
+         "owed": ("Most owed", f"CASE WHEN i.status='void' THEN -1 ELSE {OWED_SQL} END DESC, i.id DESC"),
+         "client": ("Client A to Z", "i.client_name COLLATE NOCASE, i.id DESC"), "old": ("Oldest", "i.id")}
+
+
+def to_remind(where, args, day):
+    """Late invoices a person can remind about now: not reminded in the last 20 hours, nothing on its way."""
+    since = (datetime.now(timezone.utc) - timedelta(hours=20)).strftime("%Y-%m-%d %H:%M:%S")
     out = []
+    for i in q(f"""SELECT i.* FROM invoices i WHERE {where} AND i.status IN (?,?) AND i.due_date < ? AND COALESCE(i.client_email,'')<>''
+                  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.invoice_id=i.id AND e.at>=? AND e.text LIKE 'Reminder%emailed to%')
+                  AND NOT EXISTS (SELECT 1 FROM hand_reminders h WHERE h.invoice_id=i.id AND h.day=?)
+                  ORDER BY i.due_date LIMIT 50""", args + [*L.OPEN_STATUSES, day.isoformat(), since, day.isoformat()]):
+        if L.client_should_pay(state(i)):
+            out.append(i)
+    return out
+
+
+@app.post("/invoices/remind-late")
+@login_required()
+def remind_late():
+    u, day = current_user(), today()
+    where, args = ("1=1", []) if sees_all() else ("(i.created_by=? OR i.id IN (SELECT invoice_id FROM invoice_shares WHERE user_id=?))", [u["id"], u["id"]])
+    ids = [i["id"] for i in to_remind(where, args, day)] if smtp_ready() else []
+    if not ids:
+        flash("Nobody to remind right now.", "info")
+        return redirect(url_for("dashboard", f="overdue"))
+    _kick(lambda: send_hand_reminders(ids, u["name"], day))
+    flash(f"Emailing {len(ids)} reminder{'s' if len(ids) != 1 else ''} now. Each one shows in its invoice's Activity.", "ok")
+    return redirect(url_for("dashboard", f="overdue"))
+
+
+def send_hand_reminders(ids, who, day):
+    """One reminder for each of these invoices. Claimed first, so pressing the button twice never emails anyone twice."""
+    sent = []
+    for iid in ids:
+        with db() as con:
+            if not con.execute("INSERT OR IGNORE INTO hand_reminders(invoice_id,day) VALUES(?,?)", (iid, day.isoformat())).rowcount:
+                continue
+        inv = q("SELECT * FROM invoices WHERE id=?", (iid,), one=True)
+        if not inv or not inv["client_email"] or not L.client_should_pay(state(inv)):
+            continue
+        try:
+            send_invoice_email(inv, inv["client_email"], "overdue")
+        except Exception as e:  # noqa: BLE001
+            log.exception("Reminder failed for %s", inv["number"])
+            x("DELETE FROM hand_reminders WHERE invoice_id=? AND day=?", (iid, day.isoformat()))
+            add_event(iid, f"Reminder to {inv['client_email']} failed: {e}")
+            continue
+        add_event(iid, f"Reminder emailed to {inv['client_email']} by {who}")
+        sent.append(iid)
+    return sent
+
+
+def to_do(where, args, day):
+    """What needs someone's attention, most urgent first: e-Transfers to check, late invoices, bank payments on their way, drafts."""
+    open_in = ",".join(f"'{st}'" for st in L.OPEN_STATUSES)
+    out, seen = [], set()
+    for i in q(f"SELECT i.*, e.amount_cents AS said_cents FROM invoices i JOIN etransfer_sent e ON e.invoice_id=i.id AND e.status='open' "
+               f"WHERE {where} AND i.status IN ({open_in}) ORDER BY e.at LIMIT 6", args):
+        if i["id"] not in seen and L.balance(L.Invoice.from_row(i)) > 0:
+            seen.add(i["id"])
+            out.append((i, f"Says they sent {money(i['said_cents'])} by e-Transfer", "Check and record"))
     for i in q(f"SELECT i.* FROM invoices i WHERE {where} AND status IN ({open_in}) AND due_date < ? ORDER BY due_date LIMIT 6",
                args + [day.isoformat()]):
+        if i["id"] in seen:
+            continue
         if bank_pending(i["id"]):
             out.append((i, "Bank payment on its way", "Open"))
         else:
@@ -1348,6 +1441,8 @@ def set_status(con, inv, new_status, event=None, paid_delta=0, credit_delta=0):
              paid_at=CASE WHEN ?='paid' THEN COALESCE(paid_at, ?) ELSE NULL END
            WHERE id=?""",
         (new_status, paid_delta, credit_delta, new_status, ts, new_status, ts, inv["id"]))
+    if new_status in (L.PAID, L.VOID, L.DRAFT):
+        close_etransfer(con, inv["id"], "closed")
     if event:
         add_event(inv["id"], event, con)
     if new_status == L.PAID and inv["status"] != L.PAID:
@@ -1470,6 +1565,8 @@ def payment_add(iid):
                      request.form.get("note", "").strip(), current_user()["id"], now_iso(),
                      pend["helcim_transaction_id"] if pend else None, credit, credit_tax))
         _want_receipt(con, inv, not request.form.get("receipt_form") or request.form.get("send_receipt") == "1")
+        if method == "e-Transfer":
+            close_etransfer(con, iid, "arrived")
         if pend:            # the Bank payment on its way is this one: don't record it again when it clears
             con.execute("UPDATE pending_bank SET status='cleared', resolved_at=? WHERE id=?", (now_iso(), pend["id"]))
         set_status(con, inv, new_status, f"{money(amount)} {method} payment recorded by {current_user()['name']}"
@@ -1553,7 +1650,8 @@ def invoice_email_parts(inv, for_preview=False, kind="invoice", extra=None, rece
     payments = q("SELECT * FROM payments WHERE invoice_id=? ORDER BY paid_on, id", (inv["id"],))
     message = fill_template(s[body_key], inv, extra=extra)
     ctx = dict(inv=inv, items=items, payments=payments, message=message, link=public_url(inv),
-               balance=L.balance(L.Invoice.from_row(inv)), bank_pending=bank_pending(inv["id"]), etransfer=etransfer_email_for(inv),
+               balance=L.balance(L.Invoice.from_row(inv)), bank_pending=bank_pending(inv["id"]), on_way=etransfer_on_way(inv["id"]),
+               etransfer=etransfer_email_for(inv),
                offer=etransfer_offer(inv), receipt=receipt,
                logo_src=(url_for("uploads", name=s["logo"]) if for_preview else "cid:logo") if s["logo"] else "")
     return (fill_template(s[subject_key], inv, extra=extra), render_template("email_invoice.txt", **ctx),
@@ -1629,7 +1727,7 @@ def invoice_pdf_bytes(inv):
         t.append((f"Credit note {c['number']}", f"-{money(c['amount_cents'])}", ""))
     if payments or credits_of(inv):
         t.append(("Balance due", money(bal), "grand"))
-    pay = bal > 0 and inv["status"] != L.VOID and not bank_pending(inv["id"])
+    pay = bal > 0 and inv["status"] != L.VOID and not bank_pending(inv["id"]) and not etransfer_on_way(inv["id"])
     if pay and offer["discount"]:
         t.append((f"By e-Transfer (save {money(offer['discount'])}" + (f", {tax} incl.)" if offer["tax"] else ")"), money(offer["due"]), "save"))
     d["totals"] = t
@@ -1995,7 +2093,8 @@ def report_data(first, last):
                        - q("SELECT COALESCE(SUM(amount_cents),0) v FROM refunds WHERE refunded_on BETWEEN ? AND ?", (a, b), one=True)["v"]))
     return {"got": sorted(got.items(), key=lambda kv: -kv[1]["in"]), "received": sum(g["in"] for g in got.values()),
             "refunded": sum(g["out"] for g in got.values()), "inv": inv, "notes": notes, "discounts": discounts, "months": months,
-            "taxes": [(n, rate, v[0], v[1]) for (n, rate), v in sorted(taxes.items()) if v[0] or v[1]]}
+            "taxes": [(n, rate, v[0], v[1]) for (n, rate), v in sorted(taxes.items()) if v[0] or v[1]],
+            "tax_net": sum(v[0] - v[1] for v in taxes.values())}
 
 
 def aging_data(day):
@@ -2180,8 +2279,74 @@ def public_invoice(token):
         add_event(inv["id"], "Client opened the invoice link")
     items, payments = invoice_bundle(inv["id"])
     return render_template("public_invoice.html", inv=inv, items=items, payments=payments, preview=preview,
-                           just_paid=request.args.get("paid") == "1", bank_pending=bank_pending(inv["id"]),
-                           public=True)
+                           just_paid=request.args.get("paid") == "1", bank_pending=bank_pending(inv["id"]), public=True)
+
+
+@app.post("/i/<token>/etransfer")
+def client_said_etransfer(token):
+    """The client says they sent an e-Transfer (or takes it back). Nothing is recorded as paid."""
+    inv = public_invoice_or_404(token)
+    page = redirect(url_for("public_invoice", token=token))
+    if can_see(inv):
+        flash("This is a preview, so nothing was saved. Only your client can use this button.", "info")
+        return page
+    said = etransfer_said(inv["id"])
+    if request.form.get("action") == "undo":
+        if said:
+            with db() as con:
+                close_etransfer(con, inv["id"], "taken back")
+                add_event(inv["id"], "Client said they haven't sent the e-Transfer after all", con)
+        return page
+    used = q("SELECT COUNT(*) n FROM etransfer_sent WHERE invoice_id=?", (inv["id"],), one=True)["n"]
+    if settings()["etransfer_enabled"] == "1" and L.client_should_pay(state(inv)) and used < 10:
+        amount = etransfer_offer(inv)["due"]
+        with db() as con:
+            close_etransfer(con, inv["id"], "said again")
+            con.execute("INSERT INTO etransfer_sent(invoice_id,amount_cents,at) VALUES(?,?,?)", (inv["id"], amount, now_iso()))
+            add_event(inv["id"], f"Client says they sent {money(amount)} by e-Transfer", con)
+        _kick(tell_about_etransfers)
+    return page
+
+
+@app.post("/invoices/<int:iid>/etransfer-not-arrived")
+@login_required()
+def etransfer_not_arrived(iid):
+    inv = get_invoice(iid)
+    try:
+        L.require(state(inv), actor(), L.RECORD_PAYMENT)
+    except L.LifecycleError as e:
+        return refuse(iid, e)
+    if etransfer_said(iid):
+        with db() as con:
+            close_etransfer(con, iid, "not arrived")
+            add_event(iid, f"e-Transfer hasn't arrived, marked by {current_user()['name']}", con)
+        flash("Noted. The client is asked to pay again, and Reminders continue.", "ok")
+    return redirect(url_for("invoice_view", iid=iid))
+
+
+def tell_about_etransfers():
+    """Email the invoice's creator and the Admins, once for each e-Transfer a client says they sent."""
+    if not smtp_ready():
+        return []
+    told = []
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    for e in q("SELECT e.id AS said_id, e.amount_cents, i.id, i.number, i.client_name, i.created_by FROM etransfer_sent e "
+               "JOIN invoices i ON i.id=e.invoice_id "
+               "WHERE e.status='open' AND e.notified=0 AND e.at>=?", (since,)):
+        with db() as con:
+            if not con.execute("UPDATE etransfer_sent SET notified=1 WHERE id=? AND notified=0", (e["said_id"],)).rowcount:
+                continue
+        people = q("SELECT DISTINCT email FROM users WHERE active=1 AND (role='admin' OR id=?)", (e["created_by"],))
+        body = (f"{e['client_name']} says they sent {money(e['amount_cents'])} by e-Transfer for invoice {e['number']}.\n\n"
+                f"Check that it arrived, then record it here: {BASE_URL or ''}/invoices/{e['id']}\n\n"
+                f"Until then the client isn't asked to pay again, and Reminders wait {SAID_DAYS} days.")
+        for p in people:
+            try:
+                send_email(p["email"], f"e-Transfer to check: {e['number']}, {money(e['amount_cents'])}", body)
+                told.append(p["email"])
+            except Exception:  # noqa: BLE001
+                log.exception("Couldn't tell %s about an e-Transfer", p["email"])
+    return told
 
 
 def helcim_headers():
@@ -3059,7 +3224,7 @@ def start_scheduler(interval=600):
                         log.info("Monthly billing created invoices %s", made)
                 except Exception:  # noqa: BLE001
                     log.exception("Monthly billing run failed")
-                for job in (check_bank_payments, run_receipts, run_reminders):        # in this order: no Reminder once it cleared
+                for job in (check_bank_payments, run_receipts, tell_about_etransfers, run_reminders):        # in this order: no Reminder once it cleared
                     try:
                         with app.test_request_context(base_url=BASE_URL or "http://localhost/"):
                             job()
@@ -3286,6 +3451,11 @@ TEXT_SETTINGS = ["business_name", "business_address", "business_email", "busines
 BOOL_SETTINGS = ["show_artist", "etransfer_enabled", "helcim_enabled", "helcim_fee"]
 
 
+SETTINGS_SECTIONS = {"business": "Business", "look": "Look", "defaults": "Invoice defaults", "payments": "Payments", "email": "Email sending",
+                     "message": "Email message", "receipts": "Receipts", "reminders": "Reminders", "backups": "Backups"}
+app.jinja_env.globals["SETTINGS_SECTIONS"] = SETTINGS_SECTIONS
+
+
 @app.route("/settings", methods=["GET", "POST"])
 @login_required("admin")
 def settings_page():
@@ -3353,7 +3523,7 @@ def settings_page():
             return render_template("settings.html", **_settings_context(dict(settings(), **vals))), 400
         save_settings(vals)
         flash("Settings saved.", "ok")
-        return redirect(url_for("settings_page"))
+        return redirect(url_for("settings_page") + (f"#{request.form['section']}" if request.form.get("section") in SETTINGS_SECTIONS else ""))
     return render_template("settings.html", **_settings_context(settings()))
 
 
