@@ -4,7 +4,7 @@
 services:
   invoices:
     # set by GitHub Actions - do not edit by hand
-    image: ghcr.io/ar-va/flamewise-invoices:83df7cb
+    image: ghcr.io/ar-va/flamewise-invoices:7cf7ca5
     container_name: invoices
     restart: unless-stopped
     ports:
