@@ -46,7 +46,7 @@
   <section class="card">
     <h2>Invoiced</h2>
     <ul class="plain">
-      {% for label, v in [('Invoices sent', r.inv.n), ('Items', r.inv.subtotal|money), ('Discounts', '-' ~ r.inv.discount|money), ('Shipping', r.inv.ship|money), (s.tax_name or 'Tax', r.inv.tax|money), ('Total', r.inv.total|money), ('Credit notes (' ~ r.notes.n ~ ')', '-' ~ r.notes.v|money), ('e-Transfer discounts given', '-' ~ r.discounts|money)] %}
+      {% for label, v in [('Invoices sent', r.inv.n), ('Items', r.inv.subtotal|money), ('Discounts', ('-' if r.inv.discount) ~ r.inv.discount|money), ('Shipping', r.inv.ship|money), (s.tax_name or 'Tax', r.inv.tax|money), ('Total', r.inv.total|money), ('Credit notes (' ~ r.notes.n ~ ')', ('-' if r.notes.v) ~ r.notes.v|money), ('e-Transfer discounts given', ('-' if r.discounts) ~ r.discounts|money)] %}
       <li style="display:flex;justify-content:space-between;gap:1rem"><span>{{ label }}</span><strong class="num">{{ v }}</strong></li>{% endfor %}
     </ul>
   </section>

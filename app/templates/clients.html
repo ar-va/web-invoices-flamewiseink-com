@@ -20,7 +20,7 @@
           <td class="r plain"><div class="btn-row" style="justify-content:flex-end;flex-wrap:nowrap">
             <a class="btn small ghost" href="{{ url_for('invoice_new', client_id=c.id) }}">New invoice<span class="sr-only"> for {{ c.name }}</span></a>
             <a class="btn small ghost" href="{{ url_for('plan_new', client_id=c.id) }}">Monthly<span class="sr-only"> billing for {{ c.name }}</span></a>
-            {% if sees_all() %}<a class="small" href="{{ url_for('client_edit', cid=c.id) }}">Edit<span class="sr-only"> {{ c.name }}</span></a>{% endif %}
+            {% if sees_all() %}<a class="btn small ghost" href="{{ url_for('client_edit', cid=c.id) }}">Edit<span class="sr-only"> {{ c.name }}</span></a>{% endif %}
           </div></td>
         </tr>
       {% endfor %}

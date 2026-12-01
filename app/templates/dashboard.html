@@ -41,7 +41,7 @@
 </div>
 
 {% if invoices %}
-<table class="list cards">
+<table class="list cards inv-list">
   <thead><tr><th scope="col">Invoice</th><th scope="col">Client</th><th scope="col">Due</th><th scope="col" class="r">Total</th><th scope="col" class="r">Balance</th><th scope="col">Status</th>{% if sees_all() %}<th scope="col">By</th>{% endif %}</tr></thead>
   <tbody>
   {% for i in invoices %}
@@ -49,7 +49,7 @@
     <tr onclick="location.href='{{ url_for('invoice_view', iid=i.id) }}'">
       <td><a href="{{ url_for('invoice_view', iid=i.id) }}">{{ i.number }}</a>{% if not sees_all() and i.created_by != current_user().id %} <span class="badge sent">shared</span>{% endif %}</td>
       <td data-label="Client">{{ i.client_name }}</td>
-      <td data-label="Due"><span>{{ i.due_date|datefmt }}{% if due_words(i) %}<span class="sub {{ 'danger' if st == 'overdue' }}">{{ due_words(i) }}</span>{% endif %}</span></td>
+      <td data-label="Due"><span><span class="d">{{ i.due_date|datefmt }}</span>{% if due_words(i) %}<span class="sub {{ 'danger' if st == 'overdue' }}">{{ due_words(i) }}</span>{% endif %}</span></td>
       <td data-label="Total" class="r hide-s">{{ i.total_cents|money }}</td>
       <td data-label="Balance" class="r">{{ balance_of(i)|money if i.status != 'void' else '—' }}</td>
       <td data-label="Status"><span class="badge {{ st }}">{{ st|status_label }}</span></td>

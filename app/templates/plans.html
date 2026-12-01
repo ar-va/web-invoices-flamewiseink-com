@@ -11,7 +11,7 @@
     <form method="post" action="{{ url_for('plans_run') }}" class="inline"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <button class="btn ghost">Run billing check now</button></form>
     {% endif %}
-    <a class="btn" href="{{ url_for('plan_new') }}">+ New monthly billing</a>
+    <a class="btn {{ '' if plans else 'outline' }}" href="{{ url_for('plan_new') }}">+ New monthly billing</a>
   </div>
 </div>
 {% if plans %}

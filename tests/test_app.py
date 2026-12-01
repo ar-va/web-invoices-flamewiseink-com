@@ -1163,7 +1163,7 @@ M3 = rem_invoice("Moe", reminder_mode="custom", rem_days=["2"], rem_when=["befor
 M4 = rem_invoice("May")
 assert row(M2)["reminders"] == "" and row(M3)["reminders"] == "-2" and row(M4)["reminders"] is None
 assert remind(5) == [(M4, -5)] and remind(8) == [(M3, -2)]
-assert "only this invoice" in get(f"/invoices/{M3}") and "2 days before" in get(f"/invoices/{M3}") and "(default)" in get(f"/invoices/{M4}")
+assert "only this invoice" in get(f"/invoices/{M3}") and "2 days before" in get(f"/invoices/{M3}") and "· default" in get(f"/invoices/{M4}")
 def edit(i, **form):
     inv_ = row(i)
     post(f"/invoices/{i}/edit", dict({"client_name": inv_["client_name"], "client_email": inv_["client_email"], "issue_date": inv_["issue_date"],
@@ -1756,3 +1756,48 @@ m_ = get(f"/invoices/{disc_invoice()}/email-preview"); assert "$110.60 by e-Tran
 assert "by e-Transfer" not in get(f"/invoices/{disc_invoice('0')}/email-preview").split("Pay by Interac")[0].split("Amount due")[1]
 os.environ.pop("HELCIM_API_TOKEN")
 print("LOOK TESTS PASSED")
+
+# --- staff pages: one filled button, 44px, short phone pages, dates, and who really opened the link ---
+with A.app.app_context():
+    assert A.shortday(f"{A.today().year}-03-05") == "Mar 5" and A.shortday("2019-03-05") == "Mar 5, 2019" and A.shortday("2019-03-05 16:00:00") == "Mar 5, 2019" and A.shortday("") == "" and A.shortday(None) == ""
+PHONE_ = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
+def opened(method="get", **h):
+    i = disc_invoice(); cl_ = A.app.test_client(); getattr(cl_, method)(f"/i/{row(i)['token']}", headers={k.replace("_", "-"): v for k, v in h.items()})
+    return bool(row(i)["viewed_at"])
+assert opened(User_Agent=PHONE_) and opened(User_Agent=PHONE_, Sec_Fetch_Mode="navigate", Sec_Fetch_Dest="document")
+for ua_ in (PHONE_ + " [FBAN/FBIOS;FBAV/500]", PHONE_ + " Instagram 300.0", "Mozilla/5.0 (Linux; Android 13; CUBOT X70) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36", PHONE_ + " GSA/300.0", PHONE_ + " [Pinterest/iOS]",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 Edg/140.0"):
+    assert opened(User_Agent=ua_), ua_                                                                        # people, including apps' own browsers and a phone brand with "bot" in it
+for ua_ in ("facebookexternalhit/1.1 Facebot Twitterbot/1.0", "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)", "WhatsApp/2.23.20.0", "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)", "TelegramBot (like TwitterBot)", "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)",
+            "LinkedInBot/1.0", "Mozilla/5.0 (Windows NT 6.1; WOW64) SkypeUriPreview Preview/0.5", "Mozilla/5.0 (compatible; Google-PageRenderer)", "Mozilla/5.0 (compatible; bingbot/2.0)", "curl/8.7.1", "python-requests/2.32", "Go-http-client/2.0", ""):
+    assert not opened(User_Agent=ua_), ua_
+assert not opened("head", User_Agent=PHONE_) and not opened(User_Agent=PHONE_, Sec_Purpose="prefetch;prerender") and not opened(User_Agent=PHONE_, Purpose="prefetch") and not opened(User_Agent=PHONE_, Sec_Fetch_Mode="no-cors")
+i = disc_invoice(); cl_ = A.app.test_client(); tk_ = row(i)["token"]
+r_ = cl_.get(f"/i/{tk_}", headers={"User-Agent": "WhatsApp/2.23"}); assert r_.status_code == 200 and "Amount due" in r_.get_data(as_text=True) and not any("opened" in e for e in events(i))   # it still gets the page
+cl_.get(f"/i/{tk_}", headers={"User-Agent": PHONE_}); assert sum("Client opened" in e for e in events(i)) == 1
+# the invoice page: next step, the invoice, the rest; the amount once; drafts don't push "Record a payment"
+L5_ = disc_invoice(); h_ = get(f"/invoices/{L5_}"); body_ = h_.split("<main")[1]
+assert body_.index("card next") < body_.index('<details class="inv" open>') < body_.index("<h2>Share</h2>") < body_.index('id="record"') and body_.count('class="paper"') == 1
+assert body_.split("btn-row")[0].count("$113.00") == 1 and '<div class="card" id="record">' in h_ and "Share with Advertising" in h_
+payit(L5_, "50", "Cash"); hd_ = get(f"/invoices/{L5_}").split("<main")[1].split("btn-row")[0]; assert "$113.00" in hd_ and "$63.00" in hd_
+h_ = get(f"/invoices/{dr_}"); assert '<details class="more" id="record">' in h_ and '<div class="card" id="record">' not in h_ and 'id="pay-amount"' in h_
+with A.app.app_context(): ads_ = [r_["id"] for r_ in A.q("SELECT id FROM users WHERE role='advertising' AND active=1")]; [A.x("UPDATE users SET active=0 WHERE id=?", (u_,)) for u_ in ads_]
+assert "Share with Advertising" not in get(f"/invoices/{L5_}")
+with A.app.app_context(): [A.x("UPDATE users SET active=1 WHERE id=?", (u_,)) for u_ in ads_]
+i = disc_invoice()
+with A.app.app_context(): A.x("INSERT INTO pending_bank (invoice_id, helcim_transaction_id, amount_cents, created_at) VALUES (?,?,?,?)", (i, "look-1", 11300, A.now_iso()))
+body_ = get(f"/invoices/{i}").split("<main")[1]; assert body_.index("<h2>Bank payment on its way</h2>") < body_.index('<details class="inv" open>') and body_.count("Bank payment on its way</h2>") == 1
+# one filled button in every page's content; "+ New" steps back when there is one
+for pg_ in ("/", "/invoices/new", f"/invoices/{L5_}", f"/invoices/{dr_}", f"/invoices/{L1_}", "/clients", "/items", "/billing", "/billing/new", "/reports", "/settings", "/users", "/account"):
+    n_ = [b for b in re.findall(r'class="(btn(?: [^"]*)?)"', get(pg_).split("<main")[1]) if "ghost" not in b and "outline" not in b]; assert len(n_) <= 1, (pg_, n_)
+h_ = ad_c.get("/billing").get_data(as_text=True); assert "No monthly billing yet" in h_ and filled(h_) == 1                             # the empty page too
+assert "body:has(main .btn:not(.ghost):not(.outline)) .topbar .menu > .btn" in css
+css = open(os.path.join(sd_, "style.css")).read()
+for sel_ in (r"\.btn\.small", r"\.chip", r"\.back", r"label\.check", r"button\.link", r"\.tabs a", r"\.side-nav a", r"details\.plain-more > summary"):
+    m_ = re.search(r"(?m)^" + sel_ + r" \{([^}]*)\}", css); assert m_ and "min-height: 44px" in m_[1], sel_
+assert len(set(re.findall(r"font-size: ([\d.]+)rem", css))) <= 9 and set(re.findall(r"border-radius: (\d+)px", css)) <= {"6", "10", "14", "999"}
+assert min(float(x_) for x_ in re.findall(r"font-size: ([\d.]+)rem", css)) >= .75 and "inv-list" in get("/")
+# the instructions: in the panel on screen, in the invoice when printed
+h_ = page_of(L5_); assert h_.count("How to pay") == 1 and re.search(r"@media screen \{ main\.client \.doc \.howto \{ display: none; \} \}", css) and 'class="et-notes"' in h_
+assert "-$0.00" not in get("/reports") and "now live" not in get("/settings") and "Ask an Admin" in anon.get("/login").get_data(as_text=True)
+print("STAFF PAGE TESTS PASSED")

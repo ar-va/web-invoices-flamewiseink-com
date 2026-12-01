@@ -461,6 +461,15 @@ def datefmt(s):
         return s
 
 
+@app.template_filter("shortday")
+def shortday(s):
+    """'Nov 14' this year, 'Nov 14, 2025' otherwise, from a date or a saved time."""
+    if not s:
+        return ""
+    day = " ".join((localtime(s) if len(s) > 10 else datefmt(s)).split(" ")[:3])
+    return day.removesuffix(f", {today().year}")
+
+
 @app.template_filter("localtime")
 def localtime(s):
     if not s:
@@ -2036,13 +2045,30 @@ def helcim_ready():
 app.jinja_env.globals["helcim_ready"] = helcim_ready
 
 
+# Chat apps and mail scanners fetch a link to preview or check it. "(?<!cu)bot": CUBOT is a phone brand.
+MACHINES = re.compile(r"(?<!cu)bot\b|crawl|spider|preview|facebookexternalhit|whatsapp/|skypeuri|embedly|pagerenderer|"
+                      r"imageproxy|headless|safelinks|proofpoint|mimecast|barracuda|curl/|wget/|python-|go-http|okhttp|"
+                      r"java/|libwww|httpclient|axios/|node-fetch|undici", re.I)
+
+
+def fetched_by_machine():
+    """This request looks like a link preview, a scanner or a prefetch, not a person opening the page."""
+    h = request.headers
+    agent = h.get("User-Agent", "")
+    if request.method == "HEAD" or not agent or MACHINES.search(agent):
+        return True
+    if "prefetch" in (h.get("Sec-Purpose", "") + h.get("Purpose", "") + h.get("X-Moz", "")).lower():
+        return True
+    return h.get("Sec-Fetch-Mode", "navigate") != "navigate"
+
+
 @app.route("/i/<token>")
 def public_invoice(token):
     inv = public_invoice_or_404(token)
     preview = can_see(inv)
     if inv["status"] == L.DRAFT and not preview:
         return render_template("public_invoice.html", inv=inv, updating=True, public=True)
-    if not current_user() and not inv["viewed_at"]:
+    if not current_user() and not inv["viewed_at"] and not fetched_by_machine():
         x("UPDATE invoices SET viewed_at=? WHERE id=?", (now_iso(), inv["id"]))
         add_event(inv["id"], "Client opened the invoice link")
     items, payments = invoice_bundle(inv["id"])

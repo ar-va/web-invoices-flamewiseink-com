@@ -74,31 +74,39 @@
     <div><span id="due-h">Amount due</span><strong>{{ balance|money }}</strong>{% if offer.discount %}<span class="or">or {{ offer.due|money }} by <span class="nowrap">e-Transfer</span></span>{% endif %}</div>
     <span class="when{{ ' danger' if overdue }}">{{ 'Was due' if overdue else 'Due' }} {{ inv.due_date|datefmt }}{% if due_words(inv) %} · {{ due_words(inv)|replace('due ', '')|replace('late', 'ago') }}{% endif %}</span>
   </div>
-  <div class="pay-options{{ ' two' if s.etransfer_enabled == '1' and helcim_ready() }}">
+  <div class="pay-options">
     {% if s.etransfer_enabled == '1' %}
     {% set to = etransfer_email_for(inv) %}
     <div class="pay-option first">
       <h2>Interac e-Transfer {% if offer.discount %}<span class="pill save">Save {{ offer.discount|money }}</span>{% else %}<span class="pill">Preferred</span>{% endif %}</h2>
       {% if offer.discount %}<p class="price">{{ offer.due|money }} <s><span class="sr-only">instead of </span>{{ balance|money }}</s></p>{% endif %}
+      <div class="et-body">
       <ol class="steps">
         {{ copy_step('et-amount', 'Send exactly', offer.due|money, offer.due|plain_money, 'amount', true) }}
         {{ copy_step('et-email', 'To this email', to, to, 'email', false) }}
         {{ copy_step('et-ref', 'With this message', inv.number, inv.number, 'invoice number', false) }}
       </ol>
-      <p class="small muted pre">{{ fill_template(s.etransfer_instructions, inv, true) }}</p>
-      <p class="small muted">We mark this invoice paid when your <span class="nowrap">e-Transfer</span> arrives.</p>
+      <div class="et-notes">
+        <p class="small muted pre">{{ fill_template(s.etransfer_instructions, inv, true) }}</p>
+        <p class="small muted">We mark this invoice paid when your <span class="nowrap">e-Transfer</span> arrives.</p>
+      </div>
+      </div>
     </div>
     {% endif %}
     {% if helcim_ready() %}
-    <div class="pay-option">
-      <h2>{{ 'Card or bank payment' if s.helcim_fee == '1' else 'Credit or debit card' }}</h2>
-      {% if offer.discount %}<p class="price">{{ balance|money }}</p>{% endif %}
-      {% if s.helcim_fee == '1' %}<p class="small muted">Paying by credit card, or a debit card with a Visa or Mastercard logo, adds a convenience fee, shown before you pay. Bank payment{% if s.etransfer_enabled == '1' %} and e-Transfer have{% else %} has{% endif %} no fee.</p>{% endif %}
-      <button type="button" class="btn full {{ 'outline' if s.etransfer_enabled == '1' }}" id="pay-card"
-        data-start="{{ url_for('helcim_start', token=inv.token) }}"
-        data-confirm="{{ url_for('helcim_confirm', token=inv.token) }}">Pay {{ balance|money }} {{ 'online' if s.helcim_fee == '1' else 'by card' }}</button>
-      <p class="small" id="pay-status" role="status"></p>
-      <p class="small muted secure"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3"/></svg>Secure checkout by Helcim</p>
+    <div class="pay-option by-card">
+      <div>
+        <h2>{{ 'Card or bank payment' if s.helcim_fee == '1' else 'Credit or debit card' }}</h2>
+        {% if offer.discount %}<p class="price">{{ balance|money }}</p>{% endif %}
+        {% if s.helcim_fee == '1' %}<p class="small muted">Paying by credit card, or a debit card with a Visa or Mastercard logo, adds a convenience fee, shown before you pay. Bank payment{% if s.etransfer_enabled == '1' %} and e-Transfer have{% else %} has{% endif %} no fee.</p>{% endif %}
+      </div>
+      <div>
+        <button type="button" class="btn full {{ 'outline' if s.etransfer_enabled == '1' }}" id="pay-card"
+          data-start="{{ url_for('helcim_start', token=inv.token) }}"
+          data-confirm="{{ url_for('helcim_confirm', token=inv.token) }}">Pay {{ balance|money }} {{ 'online' if s.helcim_fee == '1' else 'by card' }}</button>
+        <p class="small" id="pay-status" role="status"></p>
+        <p class="small muted secure"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3"/></svg>Secure checkout by Helcim</p>
+      </div>
     </div>
     {% endif %}
   </div>

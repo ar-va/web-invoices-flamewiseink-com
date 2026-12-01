@@ -12,7 +12,7 @@
   <div>
     <a class="back" href="{{ url_for('dashboard') }}">← Invoices</a>
     <h1>{{ inv.number }} <span class="badge {{ st }}">{{ st|status_label }}</span>{% if inv.refunded_cents %} <span class="badge void">{{ 'Refunded' if doc_state(inv) == 'refunded' else 'Partly refunded' }}</span>{% endif %}</h1>
-    <div class="muted">{% if not sees_all() and inv.created_by != current_user().id %}<span class="badge sent">shared with you</span> · {% endif %}{% if inv.recurring_id %}<a href="{{ url_for('plan_view', rid=inv.recurring_id) }}">Monthly billing</a> · {% endif %}{{ inv.client_name }} · {{ inv.total_cents|money }}{% if balance > 0 and inv.status != 'void' %} · <strong class="{{ 'danger' if late }}">{{ balance|money }} {{ ('owed, ' ~ due_words(inv)) if due_words(inv) else 'due' }}</strong>{% endif %}</div>
+    <div class="muted">{% if not sees_all() and inv.created_by != current_user().id %}<span class="badge sent">shared with you</span> · {% endif %}{% if inv.recurring_id %}<a href="{{ url_for('plan_view', rid=inv.recurring_id) }}">Monthly billing</a> · {% endif %}{{ inv.client_name }}{% if balance != inv.total_cents or inv.status == 'void' %} · {{ inv.total_cents|money }}{% endif %}{% if balance > 0 and inv.status != 'void' %} · <strong class="{{ 'danger' if late }}">{{ balance|money }} {{ ('owed, ' ~ due_words(inv)) if due_words(inv) else 'due' }}</strong>{% endif %}</div>
   </div>
   <div class="btn-row">
     {% if 'edit' in acts %}<a class="btn ghost" href="{{ url_for('invoice_edit', iid=inv.id) }}">Edit</a>{% endif %}
@@ -29,15 +29,15 @@
 {% endif %}
 {% if inv.status != 'void' %}
 <ol class="progress no-print" aria-label="Progress">
-  <li class="on">Created<span class="sub">{{ inv.issue_date|datefmt }}</span></li>
-  <li {% if inv.status != 'draft' %}class="on"{% endif %}>Sent{% if inv.sent_at and inv.status != 'draft' %}<span class="sub">{{ inv.sent_at|localtime }}</span>{% endif %}</li>
-  <li {% if inv.viewed_at %}class="on"{% endif %}>Opened by client{% if inv.viewed_at %}<span class="sub">{{ inv.viewed_at|localtime }}</span>{% endif %}</li>
-  <li {% if inv.status == 'paid' %}class="on"{% endif %}>{{ 'Partly paid' if inv.status == 'partial' else 'Paid' }}{% if inv.paid_at %}<span class="sub">{{ inv.paid_at|localtime }}</span>{% elif inv.status == 'partial' %}<span class="sub">{{ balance|money }} left</span>{% endif %}</li>
+  <li class="on">Created<span class="sub">{{ inv.issue_date|shortday }}</span></li>
+  <li {% if inv.status != 'draft' %}class="on"{% endif %}>Sent{% if inv.sent_at and inv.status != 'draft' %}<span class="sub">{{ inv.sent_at|shortday }}</span>{% endif %}</li>
+  <li {% if inv.viewed_at %}class="on"{% endif %}>Opened by client{% if inv.viewed_at %}<span class="sub">{{ inv.viewed_at|shortday }}</span>{% endif %}</li>
+  <li {% if inv.status == 'paid' %}class="on"{% endif %}>{{ 'Partly paid' if inv.status == 'partial' else 'Paid' }}{% if inv.paid_at %}<span class="sub">{{ inv.paid_at|shortday }}</span>{% elif inv.status == 'partial' %}<span class="sub">{{ balance|money }} left</span>{% endif %}</li>
 </ol>
 {% endif %}
 
-<div class="view-grid">
-  <div class="no-print side">
+<div class="view-grid invoice-grid">
+  <div class="no-print side-next">
     {% if inv.status in ('draft', 'sent', 'partial') and not bank_pending %}
     <div class="card next">
       <h2>{% if inv.status == 'draft' %}Next: send it to {{ inv.client_name }}{% elif late %}Next: follow up{% else %}Waiting for payment{% endif %}</h2>
@@ -64,6 +64,31 @@
     <div class="card done"><h2>{{ 'Refunded' if doc_state(inv) == 'refunded' else ('Nothing left to pay' if inv.credited_cents else 'Paid in full') }}</h2><p class="small">Nothing left to do here.</p></div>
     {% endif %}
 
+
+    {% if bank_pending %}
+    <div class="card next">
+      <h2>Bank payment on its way</h2>
+      <p class="small">{{ bank_pending.amount_cents|money }}, started {{ bank_pending.created_at|localtime }} (Helcim #{{ bank_pending.helcim_transaction_id }}).</p>
+      <p class="small muted">The client isn't asked to pay and gets no reminders meanwhile. The app checks Helcim every hour and records it once it clears. You can also settle it here after checking Helcim.</p>
+      <div class="btn-col">
+        <form method="post" action="{{ url_for('bank_payment_resolve', iid=inv.id, pid=bank_pending.id) }}" onsubmit="return confirm('Record this {{ bank_pending.amount_cents|money }} bank payment as received?')">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="cleared">
+          <button class="btn small full">It cleared: record {{ bank_pending.amount_cents|money }}</button>
+        </form>
+        <form method="post" action="{{ url_for('bank_payment_resolve', iid=inv.id, pid=bank_pending.id) }}" onsubmit="return confirm('Mark this bank payment as not gone through? The client can then pay again.')">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="failed">
+          <button class="btn ghost small full danger">It didn't go through</button>
+        </form>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+  <details class="inv" open>
+    <summary class="no-print"><span class="what"><strong>View invoice</strong><span class="sub">{{ inv.number }} · {{ inv.total_cents|money }}</span></span><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+    <div class="paper">{% include "_doc.html" %}</div>
+  </details>
+  <script>if (matchMedia('(max-width: 720px)').matches) document.currentScript.previousElementSibling.open = false;</script>
+  <div class="no-print side">
     <div class="card">
       <h2>Share</h2>
       <label for="pub-link">Client's private link</label>
@@ -91,27 +116,8 @@
       </div>
     </div>
 
-    {% if bank_pending %}
-    <div class="card next">
-      <h2>Bank payment on its way</h2>
-      <p class="small">{{ bank_pending.amount_cents|money }}, started {{ bank_pending.created_at|localtime }} (Helcim #{{ bank_pending.helcim_transaction_id }}).</p>
-      <p class="small muted">The client isn't asked to pay and gets no reminders meanwhile. The app checks Helcim every hour and records it once it clears. You can also settle it here after checking Helcim.</p>
-      <div class="btn-col">
-        <form method="post" action="{{ url_for('bank_payment_resolve', iid=inv.id, pid=bank_pending.id) }}" onsubmit="return confirm('Record this {{ bank_pending.amount_cents|money }} bank payment as received?')">
-          <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="cleared">
-          <button class="btn small full">It cleared: record {{ bank_pending.amount_cents|money }}</button>
-        </form>
-        <form method="post" action="{{ url_for('bank_payment_resolve', iid=inv.id, pid=bank_pending.id) }}" onsubmit="return confirm('Mark this bank payment as not gone through? The client can then pay again.')">
-          <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="failed">
-          <button class="btn ghost small full danger">It didn't go through</button>
-        </form>
-      </div>
-    </div>
-    {% endif %}
-
     {% if 'record_payment' in acts %}
-    <div class="card" id="record">
-      <h2>Record a payment</h2>
+    {% if inv.status == 'draft' %}<details class="more" id="record"><summary>Record a payment</summary><div class="inner">{% else %}<div class="card" id="record"><h2>Record a payment</h2>{% endif %}
       <form method="post" action="{{ url_for('payment_add', iid=inv.id) }}" class="stack">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
         <div class="grid2 tight">
@@ -127,7 +133,7 @@
         {% endif %}
         <button class="btn outline full">Save payment</button>
       </form>
-    </div>
+    {% if inv.status == 'draft' %}</div></details>{% else %}</div>{% endif %}
     {% endif %}
 
     {% if payments %}
@@ -218,22 +224,17 @@
     </details>
     {% endif %}
 
-    {% if 'share' in acts %}
-    <div class="card">
-      <h2>Share with Advertising</h2>
-      {% if ad_users %}
+    {% if 'share' in acts and ad_users %}
+    <details class="more"><summary>Share with Advertising <span>{{ share_ids|length or "Nobody" }}</span></summary><div class="inner">
       <form method="post" action="{{ url_for('invoice_share', iid=inv.id) }}" class="stack">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
         {% for u in ad_users %}
         <label class="check"><input type="checkbox" name="user_id" value="{{ u.id }}" {% if u.id in share_ids %}checked{% endif %}> {{ u.name }}</label>
         {% endfor %}
         <p class="small muted">They can work on it like their own invoice, but can't remove payments or delete it.</p>
-        <button class="btn small full">Save sharing</button>
+        <button class="btn outline full">Save sharing</button>
       </form>
-      {% else %}
-      <p class="small muted">No other Advertising accounts yet. Add them under Accounts.</p>
-      {% endif %}
-    </div>
+      </div></details>
     {% elif shared_people %}
     <div class="card">
       <h2>Shared with</h2>
@@ -242,32 +243,29 @@
     {% endif %}
 
     {% if inv.status != 'void' and (rem_list or 'edit' in acts) %}
-    <div class="card">
-      <h2>Reminders <span class="muted small">({{ 'only this invoice' if rem_own else 'default' }})</span></h2>
+    <details class="more"><summary>Reminders <span>{{ rem_list|length or 'None' }} · {{ 'only this invoice' if rem_own else 'default' }}</span></summary><div class="inner">
       {% if rem_list %}
       <ul class="plain small">
         {% for label, day, what in rem_list %}<li>{{ label|capitalize }} · {{ day|datefmt }} <span class="badge {{ {'sent': 'paid', 'failed': 'overdue', 'planned': 'sent', 'sending': 'partial'}.get(what, 'void') }}">{{ what }}</span></li>{% endfor %}
       </ul>
-      {% else %}<p class="small muted">None.</p>{% endif %}
+      {% endif %}
       {% if rem_list and not inv.client_email %}<p class="small danger">This invoice has no client email, so reminders can't be sent.</p>
       {% elif rem_list and not smtp %}<p class="small danger">Email sending isn't set up, so reminders can't be sent.</p>{% endif %}
       <div class="btn-col">
         {% if 'edit' in acts %}<a class="btn ghost small" href="{{ url_for('invoice_edit', iid=inv.id) }}#reminders">Add or remove reminders</a>{% endif %}
         {% if rem_list %}<a class="btn ghost small" href="{{ url_for('invoice_email_preview', iid=inv.id, kind='overdue' if st == 'overdue' else 'reminder') }}" target="_blank" rel="noopener">Preview reminder</a>{% endif %}
       </div>
-    </div>
+    </div></details>
     {% endif %}
 
-    <div class="card">
-      <h2>Activity</h2>
+    <details class="more"><summary>Activity <span>{{ events|length }} {{ 'entry' if events|length == 1 else 'entries' }}</span></summary><div class="inner">
       <ul class="plain small">
         {% for e in events %}<li><span class="muted">{{ e.at|localtime }}</span><br>{{ e.text }}</li>{% endfor %}
       </ul>
-    </div>
+    </div></details>
 
     {% if 'reopen' in acts or 'void' in acts or 'delete' in acts %}
-    <div class="card">
-      <h2>More</h2>
+    <details class="more"><summary>More <span>{{ ['Back to draft' if 'reopen' in acts, 'Void' if 'void' in acts, 'Delete' if 'delete' in acts]|select|join(', ') }}</span></summary><div class="inner">
       <div class="btn-col">
         {% if 'reopen' in acts %}
         <form method="post" action="{{ url_for('invoice_status', iid=inv.id) }}">
@@ -283,15 +281,13 @@
         {% endif %}
         {% if 'delete' in acts %}
         <form method="post" action="{{ url_for('invoice_delete', iid=inv.id) }}" onsubmit="return confirm('Delete {{ inv.number }} permanently? This cannot be undone.')">
-          <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="link small danger">Delete permanently</button>
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="btn ghost small full danger">Delete permanently</button>
         </form>
         {% endif %}
       </div>
-    </div>
+    </div></details>
     {% endif %}
   </div>
-
-  <div class="paper">{% include "_doc.html" %}</div>
 </div>
 {% endblock %}
 {% block scripts %}<script>initPayMethod();</script>{% endblock %}
