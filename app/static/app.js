@@ -325,15 +325,13 @@ document.querySelectorAll('.et-picker').forEach(p => {
 });
 
 // Address fields follow the country: which ones there are, their names, their order, and a list of provinces or states
-function initAddress() {
-  const box = document.querySelector('[data-address]');
-  if (!box) return;
-  const formats = JSON.parse(box.querySelector('.address-formats').textContent), wrap = box.querySelector('.address-fields');
-  const country = box.querySelector('[name=addr_country]'), fold = box.closest('details');
-  const label = f => wrap.querySelector('[data-f=' + f + ']'), field = f => wrap.querySelector('[name=addr_' + f + ']');
+function initAddress(box, formats) {
+  const pre = box.dataset.address, wrap = box.querySelector('.address-fields');
+  const country = box.querySelector('[name=' + pre + '_country]'), fold = box.closest('details');
+  const label = f => wrap.querySelector('[data-f=' + f + ']'), field = f => wrap.querySelector('[name=' + pre + '_' + f + ']');
   function regionField(list, value) {
     const old = field('region'), el = document.createElement(list.length ? 'select' : 'input');
-    el.name = el.id = 'addr_region';
+    el.name = el.id = pre + '_region';
     if (list.length) {
       el.add(new Option('Choose…', ''));
       list.forEach(([v, n]) => el.add(new Option(n, v)));
@@ -366,7 +364,13 @@ function initAddress() {
   country.addEventListener('change', () => { apply(); summary(); announce(country.selectedOptions[0].text + ': address fields updated'); });
   box.addEventListener('input', summary);
 }
-initAddress();
+(function () {
+  const formats = document.querySelector('.address-formats');
+  if (formats) { const all = JSON.parse(formats.textContent); document.querySelectorAll('[data-address]').forEach(box => initAddress(box, all)); }
+  // Ship to: the fields show for a different address only
+  const where = [...document.querySelectorAll('input[name=ship_where]')], fields = document.querySelector('.ship-to-fields');
+  where.forEach(r => r.addEventListener('change', () => { fields.hidden = r.value !== 'other'; }));
+})();
 
 // Client picker: searchable list of saved clients (name, email, phone); fills the contact fields
 function initClientPicker(input, clients) {
@@ -391,7 +395,7 @@ function initClientPicker(input, clients) {
     [['client_email', c.email], ['client_phone', c.phone]].forEach(([id, v]) => {
       document.getElementById(id).value = v || '';
     });
-    const box = document.querySelector('[data-address]');
+    const box = document.querySelector('[data-address=addr]');
     if (box && box.setAddress) box.setAddress(c.parts || {});
     close(); updateStatus();
   }

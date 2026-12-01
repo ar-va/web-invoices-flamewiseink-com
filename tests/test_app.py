@@ -2048,7 +2048,7 @@ def client_row(name):
     with A.app.app_context(): r_ = A.q("SELECT * FROM clients WHERE name=?", (name,), one=True); return dict(r_) if r_ else None
 def fields_in(h_):
     """What a browser would send back from the address part of this page, untouched."""
-    box_ = h_.split("data-address")[1].split("address-formats")[0]; out_ = {}
+    box_ = h_.split('data-address="addr"')[1].split("address-formats")[0]; out_ = {}
     for m_ in re.finditer(r'<select name="(addr_\w+)".*?</select>', box_, re.S):
         sel_ = re.search(r'<option value="([^"]*)" selected', m_[0]); out_[m_[1]] = _html.unescape(sel_[1]) if sel_ else ""
     for m_ in re.finditer(r'<input name="(addr_\w+)"[^>]*? value="([^"]*)"', box_): out_[m_[1]] = _html.unescape(m_[2])
@@ -2096,3 +2096,38 @@ A.bootstrap(); A.bootstrap()
 with A.app.app_context(): assert [(r_["name"], r_["address"]) for r_ in A.q("SELECT * FROM clients ORDER BY id")] == before_ and {r_["address_parts"] for r_ in A.q("SELECT * FROM clients")} == {None}
 assert fields_in(get(f"/clients/{client_row('Addy De')['id']}/edit"))["addr_country"] == "DE"
 print("ADDRESS TESTS PASSED")
+
+# --- Ship to: the same fields, the client's address or a different one ---
+def ship_fields_in(h_):
+    box_ = h_.split('class="ship-to-fields"')[1].split("</fieldset>")[0]; out_ = {}
+    for m_ in re.finditer(r'<select name="(ship_addr_\w+)".*?</select>', box_, re.S):
+        sel_ = re.search(r'<option value="([^"]*)" selected', m_[0]); out_[m_[1]] = _html.unescape(sel_[1]) if sel_ else ""
+    for m_ in re.finditer(r'<input name="(ship_addr_\w+)"[^>]*? value="([^"]*)"', box_): out_[m_[1]] = _html.unescape(m_[2])
+    return out_
+where_ = lambda h_: re.search(r'name="ship_where" value="(\w+)" checked', h_)[1]
+h_ = get("/invoices/new"); assert where_(h_) == "client" and 'class="ship-to-fields" hidden' in h_ and h_.count("address-formats") == 1 and 'name="ship_to"' not in h_ and h_.count('id="addr_postal"') == h_.count('id="ship_addr_postal"') == 1
+SH_ = {"ship_where": "other", "ship_addr_name": "Ken Ito", "ship_addr_country": "US", "ship_addr_line1": "350 5th Ave", "ship_addr_city": "New York", "ship_addr_region": "NY", "ship_addr_postal": "10118"}
+W1_ = ship_invoice(**dict(on, **SH_)); assert row(W1_)["ship_to"] == "Ken Ito\n350 5th Ave\nNew York, NY 10118\nUnited States" and json.loads(row(W1_)["ship_to_parts"])["name"] == "Ken Ito"
+assert row(W1_)["client_address"] == "1 King St\nToronto"                                                         # the client's own address is untouched
+post(f"/invoices/{W1_}/status", {"action": "sent"}); assert "Ken Ito" in page_of(W1_) and "350 5th Ave" in page_of(W1_) and "Ken Ito\n350 5th Ave" in str(pdf_of(f"/i/{row(W1_)['token']}/pdf", anon)[0]["other"]).replace("\\n", "\n")
+h_ = get(f"/invoices/{W1_}/edit"); assert where_(h_) == "other" and 'class="ship-to-fields" >' in h_ and "ZIP code" in h_.split("ship-to-fields")[1] and ship_fields_in(h_) == {k_: v_ for k_, v_ in SH_.items() if k_ != "ship_where"} | {"ship_addr_line2": ""}
+same_ = dict(on, ship_where="other", **ship_fields_in(h_)); sedit(W1_, **same_); assert row(W1_)["ship_to"].startswith("Ken Ito\n350 5th Ave")
+cp_ = int(post(f"/invoices/{W1_}/duplicate", {}).headers["Location"].split("/")[-2]); assert row(cp_)["ship_to"] == row(W1_)["ship_to"] and row(cp_)["ship_to_parts"] == row(W1_)["ship_to_parts"] and where_(get(f"/invoices/{cp_}/edit")) == "other"
+sedit(W1_, **dict(same_, ship_where="client")); assert (row(W1_)["ship_to"], row(W1_)["ship_to_parts"]) == ("", None) and where_(get(f"/invoices/{W1_}/edit")) == "client" and "Ken Ito" not in page_of(W1_)
+# mistakes: said next to the field, everything typed stays
+for bad_, field_, words_ in (({"ship_addr_postal": "M5H 1A1"}, "ship_addr_postal", "Ship to: Postal code: M5H 1A1 doesn"), ({"ship_addr_region": "Ontario"}, "ship_addr_region", "Ship to: State: pick one"), ({"ship_addr_country": "ZZ"}, "ship_addr_country", "Ship to: Country: pick one"),
+                             ({"ship_addr_line1": "", "ship_addr_city": "", "ship_addr_region": "", "ship_addr_postal": ""}, "ship_addr_line1", "Ship to: enter the address")):
+    h_ = ship_invoice(code=400, **dict(on, **dict(SH_, **bad_))); assert words_ in h_ and f'href="#{field_}"' in h_ and where_(h_) == "other" and ship_fields_in(h_)["ship_addr_name"] == "Ken Ito", bad_
+assert 'href="#ship_cost"' in ship_invoice(code=400, **dict(on, **dict(SH_, ship_cost="lots")))                   # its own errors still point at their field
+# the other choice, or no shipping: what's in the hidden fields doesn't matter
+i_ = ship_invoice(**dict(on, **dict(SH_, ship_where="client", ship_addr_postal="nonsense"))); assert row(i_)["ship_to"] == ""
+i_ = ship_invoice(**dict(SH_, ship_addr_postal="nonsense")); assert row(i_)["ship"] == 0 and row(i_)["ship_to"] == ""
+# saved as one text before: shown in the fields, never rewritten by itself
+for text_ in ("<b>9 Queen</b>\nOttawa", "Bob Lee\n9 Queen St\nOttawa, ON K1A 0B1", "Odd  text,, here", "Z" * 400):
+    i_ = ship_invoice(**dict(on, ship_to=text_)); assert row(i_)["ship_to"] == text_ and row(i_)["ship_to_parts"] is None
+    h_ = get(f"/invoices/{i_}/edit"); assert where_(h_) == "other"; f_ = ship_fields_in(h_); sedit(i_, **dict(on, ship_where="other", **f_)); assert row(i_)["ship_to"] == text_
+    sedit(i_, **dict(on, ship_where="other", **dict(f_, ship_addr_name="Ann"))); assert row(i_)["ship_to"].startswith("Ann\n") and row(i_)["ship_to_parts"]
+sedit(i_, ship_form=""); assert row(i_)["ship_to"].startswith("Ann\n") and row(i_)["ship_to_parts"]                 # an edit without the section keeps it
+with A.app.app_context(): A.x("ALTER TABLE invoices DROP COLUMN ship_to_parts")
+A.bootstrap(); A.bootstrap(); assert where_(get(f"/invoices/{i_}/edit")) == "other" and "Tax, card cost and e-Transfer" in get("/invoices/new").split('id="shipping"')[1][:120000]
+print("SHIP TO TESTS PASSED")

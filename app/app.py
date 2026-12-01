@@ -311,7 +311,7 @@ def bootstrap():
     for col in ("etransfer_email TEXT", "client_id INTEGER", "recurring_id INTEGER", "period_start TEXT",
                 "reminders TEXT", "ship INTEGER NOT NULL DEFAULT 0", "ship_method TEXT",
                 "ship_cents INTEGER NOT NULL DEFAULT 0", "ship_taxable INTEGER NOT NULL DEFAULT 1", "ship_to TEXT",
-                "ship_tracking TEXT", "ship_mode TEXT", "etransfer_discount TEXT", "card_cost TEXT", "client_address_parts TEXT",
+                "ship_tracking TEXT", "ship_mode TEXT", "etransfer_discount TEXT", "card_cost TEXT", "client_address_parts TEXT", "ship_to_parts TEXT",
                 "credit_cents INTEGER NOT NULL DEFAULT 0", "refunded_cents INTEGER NOT NULL DEFAULT 0",
                 "credited_cents INTEGER NOT NULL DEFAULT 0"):
         if col.split()[0] not in cols:
@@ -564,8 +564,9 @@ def price_example(s, cents=10000):
 
 app.jinja_env.globals["price_example"] = price_example
 
-SHIP_FIELDS = ("ship", "ship_mode", "ship_method", "ship_cents", "ship_taxable", "ship_to", "ship_tracking")
-NO_SHIPPING = {"ship": 0, "ship_mode": "total", "ship_method": "", "ship_cents": 0, "ship_taxable": 1, "ship_to": "", "ship_tracking": ""}
+SHIP_FIELDS = ("ship", "ship_mode", "ship_method", "ship_cents", "ship_taxable", "ship_to", "ship_to_parts", "ship_tracking")
+NO_SHIPPING = {"ship": 0, "ship_mode": "total", "ship_method": "", "ship_cents": 0, "ship_taxable": 1, "ship_to": "", "ship_to_parts": None,
+               "ship_tracking": ""}
 
 
 def shipping_of(data):
@@ -1029,6 +1030,7 @@ app.jinja_env.globals["tax_number_missing"] = tax_number_missing
 
 # Which field a form error is about, so the error summary can link to it
 ERROR_FIELDS = (("Client name", "client_name"), ("Client email", "client_email"), ("Postal code", "addr_postal"), ("Country", "addr_country"),
+                ("Ship to: enter", "ship_addr_line1"), ("Ship to: Postal code", "ship_addr_postal"), ("Ship to: Country", "ship_addr_country"), ("Ship to", "ship_addr_region"),
                 ("Province or territory", "addr_region"), ("State", "addr_region"), ("Prefecture", "addr_region"), ("Emirate", "addr_region"), ("Area", "addr_region"), ("Issue date", "issue_date"),
                 ("Due date", "due_date"), ("Line ", "items"), ("Add at least one line", "items"), ("Discount", "discount"),
                 ("Shipping cost", "ship_cost"), ("Reminder", "reminders"), ("Use at most", "reminders"),
@@ -1050,12 +1052,12 @@ app.jinja_env.globals.update(address_format=AD.format_of, address_formats=AD.for
 # --------------------------------------------------------------------------
 
 
-def address_from(form, *known):
-    """(text, fields as JSON, fields, errors) from the address part of a form.
+def address_from(form, *known, prefix="addr"):
+    """(text, fields as JSON, fields, errors) from the address part of a form (its fields start with prefix).
 
     known: (text, JSON) already saved. An address nobody changed keeps its text exactly, even if we'd write it differently.
     """
-    typed = {k: form.get(f"addr_{k}", "") for k in ("country", *AD.FIELDS)}
+    typed = {k: form.get(f"{prefix}_{k}", "") for k in ("country", AD.NAME, *AD.FIELDS)}
     parts, errors = AD.clean(typed)
     for text, saved in known:
         if AD.clean(AD.load(saved, text))[0] == parts and (text or AD.is_blank(parts)):
@@ -1129,7 +1131,7 @@ def parse_invoice_form(form, keep_increase="0", old=None):
     errors += item_errors
     data["save_client"] = form.get("save_client") == "1"
     data["reminders_given"], data["reminders"], rem_errors = parse_reminders(form)
-    data["ship_given"], shipping, ship_errors = parse_shipping(form, items)
+    data["ship_given"], shipping, ship_errors = parse_shipping(form, items, old)
     data.update(shipping)
     data["discount_given"] = "etransfer_discount" in form
     data["etransfer_discount"] = form.get("etransfer_discount", "").strip() or "0"
@@ -1156,8 +1158,8 @@ def check_etransfer_discount(text):
 MOST_DISCOUNT = 20
 
 
-def parse_shipping(form, items):
-    """The Shipping section of the invoice form -> (was it there, fields, errors)."""
+def parse_shipping(form, items, old=None):
+    """The Shipping section of the invoice form -> (was it there, fields, errors). old: the invoice being edited."""
     if not form.get("ship_form"):
         return False, {}, []
     if form.get("ship") != "1":
@@ -1168,8 +1170,16 @@ def parse_shipping(form, items):
     per_item = form.get("ship_mode") == "items"
     out = {"ship": 1, "ship_mode": "items" if per_item else "total", "ship_method": form.get("ship_method", "").strip()[:80], "ship_cost": raw, "ship_cents": 0,
            "ship_taxable": 1 if form.get("ship_taxable") else 0,
-           "ship_to": form.get("ship_to", "").replace("\r\n", "\n").strip()[:500],
-           "ship_tracking": form.get("ship_tracking", "").strip()[:100]}
+           "ship_to": form.get("ship_to", "").replace("\r\n", "\n").strip()[:500], "ship_to_parts": None,
+           "ship_tracking": form.get("ship_tracking", "").strip()[:100], "ship_where": form.get("ship_where", "")}
+    if out["ship_where"] == "other":
+        known = [(old["ship_to"], old["ship_to_parts"])] if old and old["ship_to"] else []
+        out["ship_to"], out["ship_to_parts"], out["ship_addr"], addr_errors = address_from(form, *known, prefix="ship_addr")
+        errors += [f"Ship to: {e}" for e in addr_errors]
+        if not out["ship_to"] and not addr_errors:
+            errors.append("Ship to: enter the address, or choose the client's address.")
+    elif out["ship_where"] == "client":
+        out["ship_to"] = ""
     if per_item:
         out["ship_cents"] = sum(line_shipping(it) for it in items)
         return True, out, errors
@@ -1260,7 +1270,8 @@ def _form_context(inv, items, is_new):
     offsets, default_on = default_reminders()
     own = R.load(inv["reminders"] if "reminders" in inv else None)
     addr = inv.get("addr") or AD.load(inv.get("client_address_parts"), inv.get("client_address"))
-    return dict(inv=inv, items=items, is_new=is_new, clients=client_map(), catalog=catalog_items(), addr=addr,
+    ship_addr = inv.get("ship_addr") or AD.load(inv.get("ship_to_parts"), inv.get("ship_to"))
+    return dict(inv=inv, items=items, is_new=is_new, clients=client_map(), catalog=catalog_items(), addr=addr, ship_addr=ship_addr,
                 rem_mode="default" if own is None else ("custom" if own else "none"), rem_rows=own or offsets,
                 rem_default=R.describe(offsets), rem_default_on=default_on)
 

@@ -23,7 +23,7 @@
     </div>
     <details class="plain-more address-fold" {% if inv.addr and has_errors %}open{% endif %}>
       <summary><span class="has" {% if not inv.client_address %}hidden{% endif %}>Address: <span class="text">{{ (inv.client_address or '')|replace('\n', ', ') }}</span> <span class="muted">(change)</span></span><span class="none" {% if inv.client_address %}hidden{% endif %}>Add an address</span></summary>
-      {% include "_address_fields.html" %}
+      {% from "_address_fields.html" import address_fields with context %}{{ address_fields(addr) }}
     </details>
     <label class="check" id="save-client-row"><input type="checkbox" name="save_client" value="1" {% if inv.save_client is not defined or inv.save_client %}checked{% endif %}> Save this person to the client list</label>
   </section>

@@ -7,6 +7,7 @@ import re
 
 HOME = "CA"                      # the studio's country: never printed on an invoice
 FIELDS = ("line1", "line2", "city", "region", "postal")
+NAME = "name"                    # who it's for, when that isn't the client (Ship to)
 COMMON = ("CA", "US")            # first in the list
 MOST = 300                       # characters in one field
 
@@ -227,7 +228,7 @@ def clean(values):
     if country not in COUNTRIES:
         return blank(), ["Country: pick one from the list."]
     f, out, errors = format_of(country), {"country": country}, []
-    for k in f["order"]:
+    for k in [NAME] + f["order"]:
         v = re.sub(r"\s+", " ", str(values.get(k) or "")).strip()[:MOST]
         if v:
             out[k] = v
@@ -251,7 +252,7 @@ def compose(parts):
     """The address as it's written on an invoice. '' when only the country is known."""
     if is_blank(parts):
         return ""
-    lines = []
+    lines = [parts[NAME]] if parts.get(NAME) else []
     for line in format_of(parts.get("country"))["lines"]:
         text = re.sub(r"\{(\w+)\}", lambda m: parts.get(m[1], ""), line)
         text = re.sub(r"\s+", " ", re.sub(r"(,\s*)+", ", ", text)).strip(" ,-")
@@ -295,7 +296,7 @@ def parse(text):
 
 
 def dump(parts):
-    return None if is_blank(parts) else json.dumps({k: parts[k] for k in ("country", *FIELDS) if parts.get(k)}, ensure_ascii=False)
+    return None if is_blank(parts) else json.dumps({k: parts[k] for k in ("country", NAME, *FIELDS) if parts.get(k)}, ensure_ascii=False)
 
 
 def load(saved, text):

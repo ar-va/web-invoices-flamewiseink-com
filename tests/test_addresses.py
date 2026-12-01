@@ -103,6 +103,13 @@ class Compose(unittest.TestCase):
             for f in A.format_of(c)["order"]:
                 self.assertNotRegex(A.compose({"country": c, f: "Abc"}), r"(^|\n)[ ,-]|[ ,-](\n|$)|,,|\{")
 
+    def test_recipient_name_comes_first(self):
+        parts, errors = A.clean({"country": "JP", "name": " Ken  Ito ", "line1": "1-1 Chiyoda", "city": "Chiyoda", "region": "Tokyo", "postal": "1000001"})
+        self.assertEqual(errors, [])
+        self.assertEqual(A.compose(parts), "Ken Ito\n1-1 Chiyoda\nChiyoda, Tokyo 100-0001\nJapan")
+        self.assertEqual(A.load(A.dump(parts), A.compose(parts)), parts)
+        self.assertEqual(A.compose({"country": "CA", "name": "Ken Ito"}), "")               # a name alone isn't an address
+
     def test_only_a_country_is_no_address(self):
         self.assertEqual(A.compose({"country": "US"}), "")
         self.assertIsNone(A.dump({"country": "US"}))

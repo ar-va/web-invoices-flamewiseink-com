@@ -1,7 +1,9 @@
-{# Address fields that follow the country. Needs: addr (country and fields). app.js (initAddress) keeps them in step. #}
+{# Address fields that follow the country. app.js (initAddress) keeps them in step.
+   address_fields(addr, pre): addr is the country and fields, pre starts every field's name. The formats go on the page once. #}
+{% macro address_fields(addr, pre='addr', with_formats=true) %}
 {% set fmt = address_format(addr.country or home_country) %}
-<div class="address" data-address>
-  <label>Country <select name="addr_country" id="addr_country">
+<div class="address" data-address="{{ pre }}">
+  <label>Country <select name="{{ pre }}_country" id="{{ pre }}_country">
     {% set common, others = country_list() %}
     {% for code, name in common %}<option value="{{ code }}" {% if (addr.country or home_country) == code %}selected{% endif %}>{{ name }}</option>{% endfor %}
     <option disabled>──────────</option>
@@ -11,9 +13,10 @@
     {% for f in fmt.order + (['line1', 'line2', 'city', 'region', 'postal']|reject('in', fmt.order)|list) %}
     {% set here = f in fmt.order %}
     <label data-f="{{ f }}" {% if not here %}hidden{% endif %}><span class="what">{{ fmt.labels.get(f, '') }}</span>
-      {% if f == 'region' and fmt.regions %}<select name="addr_region" id="addr_region"><option value="">Choose…</option>{% for v, n in fmt.regions %}<option value="{{ v }}" {% if addr.region == v %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
-      {% else %}<input name="addr_{{ f }}" id="addr_{{ f }}" value="{{ addr[f] or '' }}" maxlength="300" autocomplete="off" {% if f == 'postal' and fmt.example %}placeholder="{{ fmt.example }}"{% endif %}>{% endif %}</label>
+      {% if f == 'region' and fmt.regions %}<select name="{{ pre }}_region" id="{{ pre }}_region"><option value="">Choose…</option>{% for v, n in fmt.regions %}<option value="{{ v }}" {% if addr.region == v %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+      {% else %}<input name="{{ pre }}_{{ f }}" id="{{ pre }}_{{ f }}" value="{{ addr[f] or '' }}" maxlength="300" autocomplete="off" {% if f == 'postal' and fmt.example %}placeholder="{{ fmt.example }}"{% endif %}>{% endif %}</label>
     {% endfor %}
   </div>
-  <script type="application/json" class="address-formats">{{ address_formats()|tojson }}</script>
+  {% if with_formats %}<script type="application/json" class="address-formats">{{ address_formats()|tojson }}</script>{% endif %}
 </div>
+{% endmacro %}

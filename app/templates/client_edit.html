@@ -9,7 +9,7 @@
   <label>Name <input name="name" id="client_name" value="{{ c.name }}" required></label>
   <label>Email <input type="email" name="email" id="client_email" value="{{ c.email or '' }}"></label>
   <label>Phone <input name="phone" value="{{ c.phone or '' }}"></label>
-  <fieldset><legend>Address <span class="muted">(optional)</span></legend>{% include "_address_fields.html" %}</fieldset>
+  <fieldset><legend>Address <span class="muted">(optional)</span></legend>{% from "_address_fields.html" import address_fields with context %}{{ address_fields(addr) }}</fieldset>
   <label>Notes <span class="muted small">(only staff see these)</span> <textarea name="notes" rows="3">{{ c.notes or '' }}</textarea></label>
   <p class="small muted">Changes apply to new invoices and monthly billing. Invoices already created keep the details they were sent with.</p>
   <button class="btn">Save client</button>
