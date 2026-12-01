@@ -20,7 +20,7 @@
 <title>{% if get_flashed_messages(category_filter=['error']) %}Error: {% endif %}{% block title %}Invoices{% endblock %} · {{ s.business_name }}</title>
 <link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='fonts/open-sans-latin.woff2') }}">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='fonts/montserrat-latin.woff2') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=18">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=19">
 <style>:root{--accent: {{ s.accent_color }};--accent-strong: {{ accent_strong }};}</style>
 {% block head %}{% endblock %}
 </head>
@@ -36,7 +36,7 @@
 
   <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="main-nav">Menu</button>
   <nav id="main-nav" class="main-nav" aria-label="Main">
-    {% for key, endpoint, label in [('invoices', 'dashboard', 'Invoices'), ('billing', 'plans_page', 'Monthly billing'),
+    {% for key, endpoint, label in [('invoices', 'dashboard', 'Invoices'), ('billing', 'plans_page', 'Recurring billing'),
                                    ('clients', 'clients_page', 'Clients'), ('items', 'catalog_page', 'Saved items')]
                                   + ([('reports', 'reports_page', 'Reports')] if sees_all() else []) %}
       <a href="{{ url_for(endpoint) }}" {% if section == key %}class="active" aria-current="page"{% endif %}>{{ label }}</a>
@@ -48,7 +48,7 @@
       <summary class="btn">+ New</summary>
       <div class="menu-panel right new-panel">
         <a href="{{ url_for('invoice_new') }}"><strong>Invoice</strong><span>One-time bill for a client</span></a>
-        <a href="{{ url_for('plan_new') }}"><strong>Monthly billing</strong><span>Invoices a client every month</span></a>
+        <a href="{{ url_for('plan_new') }}"><strong>Recurring billing</strong><span>Invoices a client every week or month</span></a>
         <a href="{{ url_for('clients_page') }}#add"><strong>Client</strong><span>Save someone's contact details</span></a>
         <a href="{{ url_for('catalog_page') }}#add"><strong>Saved item</strong><span>A line you add often</span></a>
       </div>
@@ -85,8 +85,9 @@
   {% endwith %}
   {% block content %}{% endblock %}
 </main>
+{% block dialogs %}{% endblock %}
 <div class="sr-only" role="status" aria-live="polite" id="announce"></div>
-<script src="{{ url_for('static', filename='app.js') }}?v=18"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=19"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

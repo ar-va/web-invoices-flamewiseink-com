@@ -7,6 +7,8 @@ os.environ.update(DATA_DIR=tmp, ADMIN_EMAIL="admin@x.ca", ADMIN_PASSWORD="supers
 sys.path.insert(0, sys.argv[1])
 import app as A  # noqa
 A._kick = lambda job: None          # receipts are sent by hand in these tests, never from a thread
+def _no_network(*a, **k): raise OSError("no network in tests")
+A.smtplib.SMTP = A.smtplib.SMTP_SSL = _no_network          # tests that send put their own in
 
 c = A.app.test_client()
 
@@ -378,7 +380,7 @@ _pp = anon.get(f"/i/{Htok}").get_data(as_text=True)
 assert 'Questions? <a href="mailto:team@flamewise.ca?subject=Invoice' in _pp
 print("CONTACT EMAIL TESTS PASSED")
 
-# ===================== Clients, saved items, e-Transfer dropdown, monthly billing =====================
+# ===================== Clients, saved items, e-Transfer dropdown, recurring billing =====================
 import datetime as _dt
 TOK = csrf(get("/"))
 
@@ -420,7 +422,7 @@ with A.app.app_context():
     assert item["unit_cents"] == 35000 and item["taxable"] == 0
 assert 'data-desc="Advertising – monthly package"' in ac.get("/invoices/new").get_data(as_text=True)
 
-# -- monthly billing (Carrie = Advertising account "Artie")
+# -- recurring billing (Carrie = Advertising account "Artie")
 sent = []
 def fake_send(to, subject, body, reply_to=None, **kw):
     sent.append((to, subject, body))
@@ -437,7 +439,7 @@ with mock.patch.object(A, "send_email", fake_send), mock.patch.object(A, "smtp_r
         invs = A.q("SELECT * FROM invoices WHERE recurring_id=?", (rid,))
         assert len(invs) == 1, len(invs)
         inv1 = invs[0]
-        label = A.B.period_label(TODAY.day, TODAY)
+        label = A.B.period_label(A.B.Schedule(TODAY), TODAY)
         it = A.q("SELECT * FROM items WHERE invoice_id=?", (inv1["id"],), one=True)
         assert it["description"] == f"Advertising package ({label})", it["description"]
         assert inv1["status"] == "sent" and inv1["total_cents"] == 33900 and inv1["client_email"] == "billing@mira.ca"
@@ -450,14 +452,14 @@ with mock.patch.object(A, "send_email", fake_send), mock.patch.object(A, "smtp_r
         assert A.run_billing() == []
     assert len(sent) == 1
     # next period: created exactly on its first day, catch-up after downtime creates each missed period once
-    nxt = A.B.next_period_start(TODAY.day, TODAY)
+    nxt = A.B.next_period_start(A.B.Schedule(TODAY), TODAY)
     with A.app.test_request_context():
         assert A.run_billing(nxt - _dt.timedelta(days=1)) == []
-        made = A.run_billing(A.B.next_period_start(TODAY.day, nxt))
+        made = A.run_billing(A.B.next_period_start(A.B.Schedule(TODAY), nxt))
     assert len(made) == 2 and len(sent) == 3
     with A.app.app_context():
         periods = [r_["period_start"] for r_ in A.q("SELECT period_start FROM invoices WHERE recurring_id=? ORDER BY period_start", (rid,))]
-    assert periods == [TODAY.isoformat(), nxt.isoformat(), A.B.next_period_start(TODAY.day, nxt).isoformat()], periods
+    assert periods == [TODAY.isoformat(), nxt.isoformat(), A.B.next_period_start(A.B.Schedule(TODAY), nxt).isoformat()], periods
 
 # Advertising owner sees the plan and its invoices; another Advertising account doesn't
 assert "Mira Studio" in ac.get("/billing").get_data(as_text=True)
@@ -470,7 +472,7 @@ assert other.get(f"/billing/{rid}").status_code == 403 and "Mira Studio" not in 
 # Studio Manager sees all plans
 assert "Mira Studio" in mc.get("/billing").get_data(as_text=True)
 
-# client with active monthly billing can't be removed
+# client with active recurring billing can't be removed
 post(f"/clients/{mira['id']}/delete", {})
 with A.app.app_context():
     assert A.q("SELECT 1 FROM clients WHERE id=?", (mira["id"],), one=True)
@@ -508,7 +510,7 @@ assert any("client has no email" in e for e in events(made[0]))
 for path in ["/clients", "/items", "/billing", f"/billing/{rid}", "/billing/new", f"/clients/{lead}/edit"]:
     get(path)
 assert "billing has ended" in get(f"/billing/{rid2}")
-print("CLIENTS / ITEMS / MONTHLY BILLING TESTS PASSED")
+print("CLIENTS / ITEMS / RECURRING BILLING TESTS PASSED")
 
 # --- Sharing invoices with Advertising ---
 TOK = csrf(get("/"))
@@ -616,7 +618,7 @@ assert 'value="nina.pay@flamewiseink.ca"' in f and "added to the e-Transfer emai
 inv_with("__new__", "NINA.PAY@flamewiseink.ca")
 with A.app.app_context():
     assert A.settings()["etransfer_emails"].lower().count("nina.pay@flamewiseink.ca") == 1
-# monthly billing form does the same
+# recurring billing form does the same
 with A.app.app_context():
     any_client = A.q("SELECT id FROM clients LIMIT 1", one=True)["id"]
 r = c.post("/billing/new", data={"_csrf": TOK, "client_id": str(any_client), "start_date": "2030-01-10", "tax_rate": "0",
@@ -1250,7 +1252,7 @@ with A.app.app_context():
 with A.app.app_context():
     A.x("UPDATE reminders_sent SET outcome='sending', at='2020-01-01 00:00:00' WHERE invoice_id=?", (Q4,))
 assert remind(5) == [] and remind(6) == []
-# monthly billing invoices follow the default; preview; order and errors in the scheduler
+# recurring billing invoices follow the default; preview; order and errors in the scheduler
 with A.app.app_context():
     assert all(r["reminders"] is None for r in A.q("SELECT reminders FROM invoices WHERE recurring_id IS NOT NULL"))
 assert "Due soon" not in get(f"/invoices/{Q4}/email-preview") and "$80.00 is due" in get(f"/invoices/{Q4}/email-preview?kind=reminder")
@@ -1327,7 +1329,7 @@ post(f"/invoices/{S1}/payments", {"amount": "62.15", "method": "e-Transfer", "pa
 assert "already received" in sedit(S1, code=400, ship="") and money_of(S1)[4] == 6215
 sedit(S1, **dict(on, ship_cost="20")); assert row(S1)["status"] == "partial" and money_of(S1) == (4000, 0, 2000, 780, 6780)
 sedit(S3, ship=""); assert row(S3)["ship"] == 0 and row(S3)["ship_method"] == "" and money_of(S3) == (4000, 0, 0, 520, 4520)
-# Duplicate copies it without the tracking number; monthly billing has none
+# Duplicate copies it without the tracking number; recurring billing has none
 dup = int(post(f"/invoices/{S8}/duplicate", {}).headers["Location"].split("/")[-2])
 assert row(dup)["ship_tracking"] == "" and row(dup)["ship_to"] == row(S8)["ship_to"] and money_of(dup) == money_of(S8)
 assert 'id="ship"' in get("/invoices/new") and 'id="ship"' not in get("/billing/new")
@@ -1790,8 +1792,8 @@ with A.app.app_context(): A.x("INSERT INTO pending_bank (invoice_id, helcim_tran
 body_ = get(f"/invoices/{i}").split("<main")[1]; assert body_.index("<h2>Bank payment on its way</h2>") < body_.index('<details class="inv" open>') and body_.count("Bank payment on its way</h2>") == 1
 # one filled button in every page's content; "+ New" steps back when there is one
 for pg_ in ("/", "/invoices/new", f"/invoices/{L5_}", f"/invoices/{dr_}", f"/invoices/{L1_}", "/clients", "/items", "/billing", "/billing/new", "/reports", "/settings", "/users", "/account"):
-    n_ = [b for b in re.findall(r'class="(btn(?: [^"]*)?)"', get(pg_).split("<main")[1]) if "ghost" not in b and "outline" not in b]; assert len(n_) <= 1, (pg_, n_)
-h_ = ad_c.get("/billing").get_data(as_text=True); assert "No monthly billing yet" in h_ and filled(h_) == 1                             # the empty page too
+    n_ = [b for b in re.findall(r'class="(btn(?: [^"]*)?)"', get(pg_).split("<main")[1].split("</main>")[0]) if "ghost" not in b and "outline" not in b]; assert len(n_) <= 1, (pg_, n_)
+h_ = ad_c.get("/billing").get_data(as_text=True); assert "No recurring billing yet" in h_ and filled(h_) == 1                             # the empty page too
 assert "body:has(main .btn:not(.ghost):not(.outline)) .topbar .menu > .btn" in css
 css = open(os.path.join(sd_, "style.css")).read()
 for sel_ in (r"\.btn\.small", r"\.chip", r"\.back", r"label\.check", r"button\.link", r"\.tabs a", r"\.side-nav a", r"details\.plain-more > summary"):
@@ -1821,11 +1823,11 @@ print("MOTION TESTS PASSED")
 
 # --- card cost: included once in every item, kept on each invoice, never its own line, and off again by e-Transfer, tax and all ---
 import sqlite3 as _sq
-assert [A.raised(c_, "3") for c_ in (30000, 333, 1, 0, -10000)] == [30900, 343, 1, 0, -10000] and A.raised(50, "1") == 51 and A.raised(100, None) == A.raised(100, "0") == 100 and A.raised(10000, "2.75") == 10275
+assert [A.raised(c_, "3") for c_ in (30000, 333, 1, 0, -10000)] == [30900, 343, 1, 0, -10300] and A.raised(50, "1") == 51 and A.raised(100, None) == A.raised(100, "0") == 100 and A.raised(10000, "2.75") == 10275
 def lines_of(i):
     with A.app.app_context(): return [(r_["base_cents"], r_["unit_cents"], r_["amount_cents"]) for r_ in A.q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (i,))]
 post("/settings", dict(base, card_cost="3")); st_ = get("/settings")
-assert 'id="card_cost" value="3"' in st_ and "item shows as $103.00" in st_ and "<strong>$116.39</strong> by card or <strong>$113.00</strong> by e-Transfer" in st_ and "card rates up to 2.57%" in st_
+assert 'id="card_cost" value="3"' in st_ and "shows the item at $103.00" in st_ and "<strong>$113.00</strong> by e-Transfer ($100.00 + HST) or <strong>$116.39</strong> by card. They save $3.39" in st_ and "card rates up to 2.57%" in st_
 assert 'id="card_cost" value="3"' in get("/invoices/new") and "new invoices include the 3% card cost" in get("/items") and 'id="etransfer_discount"' not in get("/invoices/new")
 P1 = ship_invoice(items=(("Session", "1", "300", "1"),), ship_form=""); assert lines_of(P1) == [(30000, 30900, 30900)] and money_of(P1) == (30900, 0, 0, 4017, 34917) and row(P1)["card_cost"] == "3"
 post(f"/invoices/{P1}/status", {"action": "sent"}); assert offer_of(P1) == (1017, 33900)                        # exactly 300.00 + 13%: what staff typed
@@ -1836,8 +1838,8 @@ d_, _ = pdf_of(f"/i/{row(P1)['token']}/pdf", anon); assert "309.00" in str(d_["l
 assert "Prices include the 3% card cost. By e-Transfer: $339.00" in get(f"/invoices/{P1}") and "Prices include" not in get(f"/invoices/{L5_}")
 # the form shows what was typed, so saving again and again never adds it twice
 P2 = ship_invoice(items=(("Session", "2", "33.33", "1"), ("Aftercare", "1.5", "20", "0"), ("Deposit", "1", "-100", "1")), **dict(on, ship_cost="15"))
-assert lines_of(P2) == [(3333, 3433, 6866), (2000, 2060, 3090), (-10000, -10000, -10000)] and row(P2)["ship_cents"] == 1500    # not deposits, not shipping
-ed_ = get(f"/invoices/{P2}/edit"); assert 'name="item_price" value="33.33"' in ed_ and 'name="item_price" value="-100.00"' in ed_ and "34.33" not in ed_
+assert lines_of(P2) == [(3333, 3433, 6866), (2000, 2060, 3090), (-10000, -10300, -10300)] and (row(P2)["ship_cents"], row(P2)["ship_base_cents"]) == (1545, 1500)    # deposits and shipping too
+ed_ = get(f"/invoices/{P2}/edit"); assert 'name="item_price" value="33.33"' in ed_ and 'name="item_price" value="-100.00"' in ed_ and 'name="ship_cost" value="15.00"' in ed_ and "34.33" not in ed_ and "15.45" not in ed_
 one_ = dict(item_desc=["Session"], item_qty=["1"], item_price=["300"], item_taxable=["1"], ship_form="")
 for _ in range(3): sedit(P1, card_cost="3", **one_); assert lines_of(P1) == [(30000, 30900, 30900)] and money_of(P1)[4] == 34917
 sedit(P1, **one_); assert row(P1)["card_cost"] == "3" and money_of(P1)[4] == 34917                         # an edit without the field keeps it
@@ -1847,6 +1849,23 @@ sedit(P1, card_cost="5", **one_); assert lines_of(P1) == [(30000, 31500, 31500)]
 # Settings are for new ones only; a copy keeps its own
 post("/settings", dict(base, card_cost="1")); assert row(P1)["card_cost"] == "5" and lines_of(P1) == [(30000, 31500, 31500)]
 cp_ = int(post(f"/invoices/{P1}/duplicate", {}).headers["Location"].split("/")[-2]); assert row(cp_)["card_cost"] == "5" and lines_of(cp_) == lines_of(P1) and 'name="item_price" value="300.00"' in get(f"/invoices/{cp_}/edit")
+# by card it's always the e-Transfer amount + 3%, tax included, whatever is on the invoice; the form shows what was typed and saving again changes nothing
+post("/settings", dict(base, card_cost="3"))
+for lines_, extra_ in (((("A", "1", "100", "1"),), {}), ((("A", "1", "100", "1"),), {"discount": "20"}), ((("A", "1", "100", "1"),), dict(on, ship_cost="20")),
+                       ((("A", "1", "100", "1"), ("Deposit", "1", "-50", "1")), {}), ((("A", "1", "100", "0"), ("B", "1", "100", "1")), {}), ((("A", "1", "100", "1"),), {"discount": "999"}),
+                       ((("A", "2", "40", "1"), ("B", "1", "60", "0")), dict(on, ship_cost="12.34", ship_taxable="", discount="7.77", tax_rate="5")),
+                       ((("A", "2", "40", "1"),), dict(on, ship_mode="items", item_ship=["6.50"], discount="10"))):
+    f_ = {"ship_form": "1" if "ship" in extra_ else ""}; f_.update(extra_); i_ = ship_invoice(items=lines_, **f_); post(f"/invoices/{i_}/status", {"action": "sent"})
+    off_, due_ = offer_of(i_); assert abs(row(i_)["total_cents"] - due_ * 1.03) <= 2 and row(i_)["total_cents"] == due_ + off_, (lines_, extra_, row(i_)["total_cents"], due_)
+    ed_ = get(f"/invoices/{i_}/edit"); typed_ = {k_: re.search(rf'name="{k_}" value="([^"]*)"', ed_)[1] for k_ in ("discount", "ship_cost")}; was_ = money_of(i_)
+    if extra_.get("discount") != "999": assert typed_["discount"] == (f'{float(extra_["discount"]):.2f}' if "discount" in extra_ else "")
+    if "item_ship" in extra_: assert 'name="item_ship" value="6.50"' in ed_ and row(i_)["ship_cents"] == 1340
+    sedit(i_, **dict(f_, item_desc=[l_[0] for l_ in lines_], item_qty=[l_[1] for l_ in lines_], item_price=[l_[2] for l_ in lines_], item_taxable=[l_[3] for l_ in lines_], card_cost="3")); assert money_of(i_) == was_
+    cp_ = int(post(f"/invoices/{i_}/duplicate", {}).headers["Location"].split("/")[-2]); assert money_of(cp_) == was_ and offer_of(cp_) == (off_, due_)
+post("/settings", dict(base, card_cost="1"))
+# a copy of an invoice from before there was a card cost follows Settings; one with its own keeps it
+O1_ = ship_invoice(items=(("Session", "1", "100", "1"),), ship_form="", card_cost="0", etransfer_discount="3"); cp_ = int(post(f"/invoices/{O1_}/duplicate", {}).headers["Location"].split("/")[-2])
+assert (row(cp_)["card_cost"], row(cp_)["etransfer_discount"], lines_of(cp_)) == ("1", "0", [(10000, 10100, 10100)]) and lines_of(O1_) == [(10000, 10000, 10000)]
 # an invoice from before: no base price, nothing changes until someone sets it
 with A.app.app_context(): A.x("UPDATE items SET base_cents=NULL WHERE invoice_id=?", (L5_,)); A.x("UPDATE invoices SET card_cost=NULL WHERE id=?", (L5_,)); ol_ = row(L5_)["total_cents"]
 assert 'name="item_price" value="100.00"' in get(f"/invoices/{L5_}/edit"); sedit(L5_, item_desc=["Session"], item_qty=["1"], item_price=["100"], item_taxable=["1"], ship_form=""); assert row(L5_)["total_cents"] == ol_
@@ -1860,7 +1879,7 @@ post("/settings", dict(base, card_cost="3", helcim_fee="on")); assert "as well a
 post("/settings", dict(base, card_cost="3"))
 for lines_, extra_ in (((("A", "1", "300", "1"),), {}), ((("A", "2", "33.33", "1"), ("B", "1.5", "20", "0"), ("Deposit", "1", "-50", "1")), {}), ((("A", "3", "19.99", "1"),), {"discount": "5"}),
                        ((("A", "1", "80", "1"),), dict(on, ship_cost="15")), ((("A", "7", "0.33", "1"), ("B", "1", "1234.56", "1")), dict(on, ship_cost="9.99", discount="100", tax_rate="5"))):
-    f_ = {"ship_form": ""}; f_.update(extra_)
+    f_ = {"ship_form": "1" if "ship" in extra_ else ""}; f_.update(extra_)
     raised_i = ship_invoice(items=lines_, **f_); plain_i = ship_invoice(items=lines_, **dict(f_, card_cost="0"))
     for i_ in (raised_i, plain_i): post(f"/invoices/{i_}/status", {"action": "sent"})
     assert offer_of(raised_i)[1] == row(plain_i)["total_cents"] < row(raised_i)["total_cents"] and offer_of(plain_i) == (0, row(plain_i)["total_cents"]), lines_
@@ -1890,7 +1909,7 @@ assert 'id="etransfer_discount" value="2"' in get(f"/invoices/{P6}/edit") and "2
 with A.app.app_context(): A.save_settings({"etransfer_enabled": "0"})
 assert offer_of(P6) == (0, 34917)
 with A.app.app_context(): A.save_settings({"etransfer_enabled": "1"})
-# monthly billing: new ones start from Settings, each invoice gets it once, the form shows what was typed
+# recurring billing: new ones start from Settings, each invoice gets it once, the form shows what was typed
 post("/settings", dict(base, card_cost="3"))
 with A.app.app_context(): cid_ = A.q("SELECT id FROM clients WHERE email<>'' LIMIT 1", one=True)["id"]
 day1_ = A.today().replace(day=1)
@@ -1911,10 +1930,22 @@ post("/settings", dict(base, card_cost="10", etransfer_discount="10")); run_mont
 post(f"/billing/{B1_}/edit", {k_: v_ for k_, v_ in pf_.items() if k_ not in ("card_cost", "etransfer_discount")}); run_month(5); assert plan_inv()[-1]["total_cents"] == 23278
 post(f"/billing/{B1_}/edit", dict(pf_, card_cost="0", etransfer_discount="0")); run_month(6); assert plan_inv()[-1]["total_cents"] == 22600 and plan_inv()[-1]["etransfer_discount"] == "0"
 assert "Card cost" in post(f"/billing/{B1_}/edit", dict(pf_, card_cost="50"), code=400).get_data(as_text=True)
+# Settings: recurring billing and drafts without it are listed and get it together, once; sent ones never change
+post("/settings", dict(base, card_cost="3")); post(f"/billing/{B1_}/edit", dict(pf_, card_cost="0", etransfer_discount="2", discount="10"))
+D1_ = ship_invoice(items=(("A", "2", "40", "1"), ("Deposit", "1", "-10", "1")), **dict(on, ship_cost="20", discount="5", card_cost="0")); D2_ = ship_invoice(items=(("A", "1", "100", "1"),), ship_form="", card_cost="0"); post(f"/invoices/{D2_}/status", {"action": "sent"})
+D3_ = ship_invoice(items=(("A", "1", "100", "1"),), ship_form="", card_cost="5"); d1_was, d2_was, d3_was = money_of(D1_), money_of(D2_), money_of(D3_)
+st_ = get("/settings"); assert 'id="no-card-cost"' in st_ and row(D1_)["number"] + "</a>" in st_ and row(D2_)["number"] + "</a>" not in st_ and row(D3_)["number"] + "</a>" not in st_
+t9_ = csrf(mc.get("/").get_data(as_text=True)); assert mc.post("/settings/card-cost", data={"_csrf": t9_}).status_code == 403 and money_of(D1_) == d1_was
+post("/settings/card-cost", {}); assert 'id="no-card-cost"' not in get("/settings") and money_of(D2_) == d2_was and money_of(D3_) == d3_was and row(D2_)["card_cost"] == "0"
+assert row(D1_)["card_cost"] == "3" and offer_of(D1_)[1] == d1_was[4] and abs(money_of(D1_)[4] - d1_was[4] * 1.03) <= 1.6 and any("3% card cost added by" in e for e in events(D1_)) and any("card cost added" in e for e in events(D1_))
+now_ = money_of(D1_); post("/settings/card-cost", {}); assert money_of(D1_) == now_ and 'name="item_price" value="40.00"' in get(f"/invoices/{D1_}/edit")
+with A.app.app_context(): b1_ = dict(A.q("SELECT * FROM recurring WHERE id=?", (B1_,), one=True)); assert (b1_["card_cost"], b1_["etransfer_discount"], b1_["discount_cents"]) == ("3", "0", 1000)
+run_month(7); l_ = plan_inv()[-1]; assert (l_["discount_cents"], l_["discount_base_cents"]) == (1030, 1000) and offer_of(l_["id"])[1] == 21470 and l_["total_cents"] == 22114 and "$221.14" in get(f"/billing/{B1_}").split("<h2>Invoices created</h2>")[0] and "$214.70" in get(f"/billing/{B1_}")
+post("/settings", dict(base, card_cost="3", helcim_fee="on")); D4_ = ship_invoice(items=(("A", "1", "100", "1"),), ship_form="", card_cost="0"); assert 'id="no-card-cost"' not in get("/settings"); post("/settings/card-cost", {}); assert row(D4_)["card_cost"] == "0"      # never with Helcim's fee
 post(f"/billing/{B1_}/status", {"action": "stop"}); post("/settings", base)
 with A.app.app_context():
     for r_ in A.q("SELECT * FROM invoices"): assert r_["total_cents"] == r_["subtotal_cents"] - r_["discount_cents"] + r_["ship_cents"] + r_["tax_cents"], r_["number"]
-# upgrading: monthly billing already agreed keeps its prices and discount; 3% is set once, not on a new database, not with the convenience fee on
+# upgrading: recurring billing already agreed keeps its prices and discount; 3% is set once, not on a new database, not with the convenience fee on
 with A.app.app_context():
     A.x("ALTER TABLE recurring DROP COLUMN card_cost"); A.x("ALTER TABLE recurring DROP COLUMN etransfer_discount"); A.save_settings({"etransfer_discount": "2"})
 def boot(marker=None, **vals):
@@ -2033,7 +2064,7 @@ assert "font-size: 1rem; line-height" in css and not re.search(r"font-size: (?!1
 assert not re.search(r"\((?:max|min)-width: \d+px\)", css) and "border-left" not in re.search(r"\.howto, \.notes \{[^}]*", css)[0] and ".card table.list { border: 0;" in css
 used_ = set(re.findall(r"var\((--[\w-]+)", css)) - {"--accent", "--accent-strong"}; assert used_ <= set(re.findall(r"(--[\w-]+):", css.split("* { box-sizing")[0])), used_
 assert "Each plan" not in get("/billing") and "or that were shared with them" in get("/users") and "incl." not in get("/users") and 'data-label="In"' not in get("/reports") and "phone-only" in get("/clients")
-nb_ = ad_c.get("/billing").get_data(as_text=True); assert nb_.split("<main")[1].count("New monthly billing") == 1 and "Run billing check" not in nb_
+nb_ = ad_c.get("/billing").get_data(as_text=True); assert nb_.split("<main")[1].count("New recurring billing") == 1 and "Run billing check" not in nb_
 for pg_, words_ in ((f"/invoices/{E2_}", "Recording…"), ("/settings", "Saving…")): assert f'data-busy="{words_}"' in get(pg_)
 assert "dataset.busy" in js_ and 'class="hint sees"' in get("/invoices/new")
 nf_ = anon.get("/i/broken"); assert nf_.status_code == 404 and "We can't find that invoice" in txt(nf_.get_data(as_text=True)) and "mailto:" in nf_.get_data(as_text=True) and "Not found" in c.get("/i/broken").get_data(as_text=True)
@@ -2087,7 +2118,7 @@ cp_ = int(post(f"/invoices/{i_}/duplicate", {}).headers["Location"].split("/")[-
 h_ = ship_invoice(code=400, items=(("S", "1", "10", "1"),), **dict(CA_, addr_postal="nope", ship_form="", client_name="Addy New")); assert 'href="#addr_postal"' in h_ and re.search(r'class="plain-more address-fold" open', h_) and fields_in(h_)["addr_postal"] == "nope"
 cm_ = json.loads(re.search(r'id="clients-data"[^>]*>(.*?)</script>', get("/invoices/new"), re.S)[1]); assert cm_["Addy De"]["parts"] == {"country": "DE", "line1": "Invalidenstr. 1", "city": "Berlin", "postal": "10115"} and cm_["Old 0"]["parts"]["city"] == "Toronto"
 i_ = ship_invoice(items=(("S", "1", "10", "1"),), ship_form="", client_address="Plain text\nstill works"); assert row(i_)["client_address"] == "Plain text\nstill works"     # an older form, without the fields
-# monthly billing prints the client's text; a database from before gets the columns
+# recurring billing prints the client's text; a database from before gets the columns
 B2_ = int(post("/billing/new", {"client_id": str(client_row("Addy De")["id"]), "start_date": A.today().replace(day=1).isoformat(), "tax_name": "HST", "tax_rate": "13", "item_desc": ["Ads"], "item_qty": ["1"], "item_price": ["20"], "item_taxable": ["1"]}).headers["Location"].split("/")[-1])
 with A.app.app_context(): assert A.q("SELECT client_address FROM invoices WHERE recurring_id=?", (B2_,), one=True)["client_address"] == "Invalidenstr. 1\n10115 Berlin\nGermany"
 post(f"/billing/{B2_}/status", {"action": "stop"})
@@ -2131,3 +2162,141 @@ sedit(i_, ship_form=""); assert row(i_)["ship_to"].startswith("Ann\n") and row(i
 with A.app.app_context(): A.x("ALTER TABLE invoices DROP COLUMN ship_to_parts")
 A.bootstrap(); A.bootstrap(); assert where_(get(f"/invoices/{i_}/edit")) == "other" and "Tax, card cost and e-Transfer" in get("/invoices/new").split('id="shipping"')[1][:120000]
 print("SHIP TO TESTS PASSED")
+
+# --- a saved client's name on an invoice: details fill in when you leave the field, never while you type ---
+js_ = open(os.path.join(sd_, "app.js")).read(); pk_ = js_.split("function initClientPicker")[1].split("// Read a JSON reply")[0]
+assert "addEventListener('change', settle)" in pk_ and "settle()" not in pk_.split("addEventListener('input'")[1].split("\n")[0] and "if (f.empty(f.get())) f.set(f.of(match))" in pk_
+assert "data-new" in re.search(r'<input name="client_name"[^>]*>', get("/invoices/new"), re.S)[0] and "data-new" not in re.search(r'<input name="client_name"[^>]*>', get(f"/invoices/{i_}/edit"), re.S)[0]
+print("CLIENT NAME TESTS PASSED")
+
+# --- Preview: what the client gets, from the form or a saved invoice; looking never saves, sends or opens anything ---
+def whole_db():
+    with A.app.app_context(): return {t_: [tuple(r_) for r_ in A.q(f"SELECT * FROM {t_}")] for t_ in ("invoices", "items", "events", "clients", "settings", "recurring", "recurring_items", "payments", "catalog")}
+PV_ = {"client_name": "Preview Person", "client_email": "pp@x.ca", "issue_date": A.today().isoformat(), "due_date": (A.today() + _dt.timedelta(days=14)).isoformat(), "tax_name": "HST", "tax_rate": "13", "card_cost": "3",
+       "item_desc": ["Sleeve"], "item_qty": ["1"], "item_price": ["100"], "item_taxable": ["1"], "save_client": "1"}
+with A.app.app_context(): A.save_settings({"smtp_host": "smtp.example.com", "smtp_from": "team@flamewise.ca", "attach_pdf": "1", "helcim_fee": "0", "etransfer_enabled": "1"})
+was_ = whole_db(); j_ = json.loads(post("/invoices/preview", PV_, code=200).get_data()); assert whole_db() == was_
+assert j_["total"] == "$116.39" and j_["email"]["to"] == "pp@x.ca" and j_["number"] in j_["email"]["subject"] and j_["email"]["file"] == f"Invoice {j_['number']}.pdf" and "$116.39" in j_["email"]["html"] and "$113.00" in j_["page"]
+for h_ in (j_["page"], j_["email"]["html"]): assert h_.count('<base target="_blank">') == 1 and "Preview Person" in h_ and "being updated" not in h_ and "this is what your client sees" not in h_
+r_ = post("/invoices/preview?as=pdf", PV_, code=200); assert r_.mimetype == "application/pdf" and r_.data[:4] == b"%PDF" and whole_db() == was_
+j2_ = json.loads(post("/invoices/preview", dict(PV_, client_name="", item_price=["abc"]), code=400).get_data()); assert any("Client name" in e for e in j2_["errors"]) and any("Line 1" in e for e in j2_["errors"]) and whole_db() == was_
+i_ = int(post("/invoices/new", PV_).headers["Location"].split("/")[-1]); assert row(i_)["number"] == j_["number"] and row(i_)["status"] == "draft" and row(i_)["total_cents"] == 11639      # the number it showed
+was_ = whole_db(); j_ = json.loads(get(f"/invoices/{i_}/preview?to=other@x.ca")); assert j_["email"]["to"] == "other@x.ca" and "being updated" not in j_["page"] and whole_db() == was_ and row(i_)["status"] == "draft"
+j_ = json.loads(post(f"/invoices/{i_}/preview", dict(PV_, item_price=["200"]), code=200).get_data()); assert j_["total"] == "$232.78" and whole_db() == was_
+assert get(f"/invoices/{i_}").count("data-preview=") == 1 and "Email without a preview" in get(f"/invoices/{i_}") and 'form="send-form"' in get(f"/invoices/{i_}")
+post(f"/invoices/{i_}/status", {"action": "sent"}); payit(i_, "20", "Cash"); was_ = whole_db()
+j_ = json.loads(post(f"/invoices/{i_}/preview", dict(PV_, item_price=["150"]), code=200).get_data()); assert j_["total"] == "$174.59" and "$154.59" in j_["page"] and whole_db() == was_       # a payment counts
+with A.app.app_context(): A.x("UPDATE invoices SET due_date=? WHERE id=?", ((A.today() - _dt.timedelta(days=5)).isoformat(), i_))
+j_ = json.loads(get(f"/invoices/{i_}/preview?kind=overdue")); assert j_["email"]["subject"] != json.loads(get(f"/invoices/{i_}/preview"))["email"]["subject"] and "kind=overdue" in get(f"/invoices/{i_}")
+assert other.get(f"/invoices/{i_}/preview").status_code == 403 and anon.get(f"/invoices/{i_}/preview").status_code == 302 and c.post("/invoices/preview", data=PV_).status_code == 400
+i_ = ship_invoice(ship_form=""); post(f"/invoices/{i_}/status", {"action": "void"}); assert "errors" in json.loads(post(f"/invoices/{i_}/preview", PV_, code=400).get_data())
+with A.app.app_context(): A.save_settings({"smtp_host": ""})
+assert "email" not in json.loads(post("/invoices/preview", PV_, code=200).get_data())
+with A.app.test_request_context():                                                  # inside: this connection alone sees it; an error leaves nothing either
+    n_ = A.q("SELECT COUNT(*) n FROM invoices", one=True)["n"]
+    try:
+        with A.never_saved():
+            A.x("DELETE FROM invoices"); assert A.q("SELECT COUNT(*) n FROM invoices", one=True)["n"] == 0; raise ValueError
+    except ValueError: pass
+    assert A.q("SELECT COUNT(*) n FROM invoices", one=True)["n"] == n_
+    nn_ = A.settings()["next_number"]
+    with A.never_saved(): A.x("UPDATE settings SET value='99999' WHERE key='next_number'"); assert A.settings()["next_number"] == "99999"
+    assert A.settings()["next_number"] == nn_
+# a draft whose due date went by shows as it would once sent; a number that's taken is refused, in the preview too
+i_ = ship_invoice(ship_form="", due_date=(A.today() - _dt.timedelta(days=3)).isoformat()); assert "Was due" in json.loads(get(f"/invoices/{i_}/preview"))["page"]
+dup_ = dict(PV_, number=row(S1)["number"]); assert "is already used" in post(f"/invoices/{i_}/edit", dup_, code=400).get_data(as_text=True) and any("is already used" in e for e in json.loads(post(f"/invoices/{i_}/preview", dup_, code=400).get_data())["errors"])
+i_ = ship_invoice(ship_form=""); post(f"/invoices/{i_}/delete", {})                                   # and the database isn't left locked
+print("PREVIEW TESTS PASSED")
+
+# --- Recurring billing: how often, and billing periods that went by ---
+TD_ = _dt.date(2026, 12, 1); real_today_ = A.today; A.today = lambda: TD_
+with A.app.app_context():
+    A.save_settings({"smtp_host": "smtp.example.com", "smtp_from": "team@flamewise.ca", "card_cost": "3", "etransfer_discount": "0", "default_due_days": "14"})
+    cw_ = A.x("INSERT INTO clients(name,email,phone,address,created_at,updated_at) VALUES('Weekly O''Brien','wk@x.ca','','',?,?)", (A.now_iso(), A.now_iso()))
+    cn_ = A.x("INSERT INTO clients(name,email,phone,address,created_at,updated_at) VALUES('No Email Nora','','','',?,?)", (A.now_iso(), A.now_iso()))
+WK_ = {"client_id": str(cw_), "repeat": "1w", "start_date": "2026-10-01", "tax_name": "HST", "tax_rate": "13", "item_desc": ["Ads"], "item_qty": ["1"], "item_price": ["100"], "item_taxable": ["1"], "card_cost": "3"}
+def periods(**kw): return json.loads(get("/billing/periods?" + "&".join(f"{k_}={v_}" for k_, v_ in kw.items())))
+p_ = periods(start="2026-10-01", repeat="1w"); assert (p_["started"], p_["over"], len(p_["periods"]), p_["current"], p_["next"], p_["due"]) == (9, 8, 9, "Nov 26 – Dec 2, 2026", "Dec 3, 2026", "Dec 15, 2026") and p_["first"][0] == "Oct 1 – Oct 7, 2026"
+p_ = periods(start="2026-10-01", repeat="1w", stop="2026-10-31"); assert (p_["started"], p_["over"], p_["current"], p_["next"]) == (5, 5, "", "")
+p_ = periods(start="2026-12-01", repeat="1w"); assert (p_["started"], p_["over"]) == (1, 0)
+p_ = periods(start="2026-12-05", repeat="1m"); assert (p_["started"], p_["over"]) == (0, 0)
+for bad_ in (dict(start="", repeat="1w"), dict(start="2026-10-01", repeat="9x"), dict(start="1200-10-01", repeat="1w"), dict(start="9999-12-31", repeat="1y"), dict(start="2026-10-01", repeat="1w", stop="2026-09-01")): assert periods(**bad_) == {"ok": False}
+def made_by(rid):
+    with A.app.app_context(): return [dict(r_) for r_ in A.q("SELECT * FROM invoices WHERE recurring_id=? ORDER BY period_start", (rid,))]
+def plan_row(rid):
+    with A.app.app_context(): return dict(A.q("SELECT * FROM recurring WHERE id=?", (rid,), one=True))
+def new_plan(**kw): return int(post("/billing/new", dict(WK_, **kw)).headers["Location"].split("?")[0].split("/")[-1])
+kicked = []; A._kick = kicked.append; mails_ = []
+# drafts: nothing is emailed, each has its own period, none is late, and the next one goes out by itself
+with mock.patch.object(A, "send_email", lambda to, subject, *a, **k: mails_.append((to, subject))):
+    R1_ = new_plan(past="draft"); v_ = made_by(R1_); assert len(v_) == 9 and {x_["status"] for x_ in v_} == {"draft"} and not mails_ and not kicked
+    assert [x_["issue_date"] for x_ in v_] == [x_["period_start"] for x_ in v_] == [(_dt.date(2026, 10, 1) + _dt.timedelta(weeks=k_)).isoformat() for k_ in range(9)] and {x_["due_date"] for x_ in v_} == {"2026-12-15"}
+    assert {x_["total_cents"] for x_ in v_} == {11639} and offer_of(v_[0]["id"]) == (339, 11300) and (plan_row(R1_)["next_period_start"], plan_row(R1_)["status"], plan_row(R1_)["repeat"]) == ("2026-12-03", "active", "1w")
+    with A.app.app_context(): assert A.q("SELECT description FROM items WHERE invoice_id=?", (v_[1]["id"],), one=True)["description"] == "Ads (Oct 8 – Oct 14, 2026)"
+    assert "Created as a draft by recurring billing (Oct 1 – Oct 7, 2026)" in events(v_[0]["id"])
+    h_ = get(f"/billing/{R1_}"); assert "check and send 9 drafts" in h_ and "Email all 9" in h_ and "$1,047.51" in h_ and "Every week, Thursday to Wednesday" in h_ and "Oct 8 – Oct 14, 2026" in h_ and h_.count("data-preview=") == 9
+    assert "O\\u0027Brien" in h_ and "O&#39;Brien? No more" not in h_                                         # the question is asked even with an apostrophe in the name
+    with A.app.test_request_context(): assert A.run_billing(TD_) == []
+    with A.app.test_request_context(): m_ = A.run_billing(_dt.date(2026, 12, 3)); assert len(m_) == 1 and len(mails_) == 1 and row(m_[0])["status"] == "sent" and row(m_[0])["due_date"] == "2026-12-17"
+    assert "Every week, Thursday to Wednesday" in get("/billing")
+    # email them together: once each, one that fails is a draft again
+    post(f"/billing/{R1_}/email-drafts", {}); post(f"/billing/{R1_}/email-drafts", {}); assert len(kicked) == 2; mails_.clear()
+    with A.app.test_request_context(): kicked[0](); kicked[1]()
+    assert len(mails_) == 9 and len({s_ for _, s_ in mails_}) == 9 and {t_ for t_, _ in mails_} == {"wk@x.ca"} and {x_["status"] for x_ in made_by(R1_)} == {"sent"} and any(e.startswith("Emailed to wk@x.ca by") for e in events(v_[0]["id"]))
+    assert "Email all" not in get(f"/billing/{R1_}"); post(f"/billing/{R1_}/email-drafts", {}); assert len(kicked) == 2
+    # someone else sent it meanwhile: not emailed a second time
+    i_ = ship_invoice(ship_form=""); real_state_ = A.state; mails_.clear()
+    def meanwhile_(inv): r__ = real_state_(inv); A.x("UPDATE invoices SET status='sent' WHERE id=?", (inv["id"],)); return r__
+    with A.app.test_request_context(), mock.patch.object(A, "state", meanwhile_): assert A.send_drafts([i_], "V") == [] and not mails_
+    # emailed at once
+    kicked.clear(); mails_.clear(); r_ = post("/billing/new", dict(WK_, past="email", stop_after="2026-10-31")); assert "sending=5" in r_.headers["Location"]; R2_ = int(r_.headers["Location"].split("?")[0].split("/")[-1])
+    assert len(made_by(R2_)) == 5 and plan_row(R2_)["status"] == "ended" and "Emailing 5 invoices" in get(r_.headers["Location"])
+    with A.app.test_request_context(): kicked[0]()
+    assert len(mails_) == 5 and {x_["status"] for x_ in made_by(R2_)} == {"sent"}
+    # marked sent, not emailed; dated today
+    mails_.clear(); R3_ = new_plan(past="sent", past_dates="today", stop_after="2026-10-31"); assert {(x_["status"], x_["issue_date"], x_["due_date"]) for x_ in made_by(R3_)} == {("sent", "2026-12-01", "2026-12-15")} and len(made_by(R3_)) == 5 and not mails_
+    assert "Created and marked sent, not emailed, by recurring billing (Oct 1 – Oct 7, 2026)" in events(made_by(R3_)[0]["id"])
+    # skipped (or a form from before): as always, it starts with the current period
+    for kw_ in ({"past": "skip"}, {}, {"past": "odd"}):
+        mails_.clear(); R4_ = new_plan(**kw_); assert [x_["period_start"] for x_ in made_by(R4_)] == ["2026-11-26"] and len(mails_) == 1 and plan_row(R4_)["next_period_start"] == "2026-12-03"; post(f"/billing/{R4_}/status", {"action": "stop"})
+    mails_.clear(); R5_ = new_plan(past="draft", start_date="2026-11-28"); assert [x_["status"] for x_ in made_by(R5_)] == ["sent"] and len(mails_) == 1                  # nothing went by: the usual way
+    post(f"/billing/{R5_}/status", {"action": "stop"})
+    # other lengths
+    for rep_, n_ in (("2w", 5), ("4w", 3), ("1m", 3), ("3m", 1), ("1y", 1)):
+        R6_ = new_plan(repeat=rep_, past="draft"); assert len(made_by(R6_)) == n_, rep_; post(f"/billing/{R6_}/status", {"action": "stop"})
+    post(f"/billing/{R6_}/status", {"action": "resume"}); assert plan_row(R6_)["status"] == "ended"
+with mock.patch.object(A, "send_email", side_effect=OSError("mailbox full")):
+    kicked.clear(); R7_ = new_plan(past="email", stop_after="2026-10-14")
+    with A.app.test_request_context(): assert kicked[0]() == []
+    assert {x_["status"] for x_ in made_by(R7_)} == {"draft"} and {x_["sent_at"] for x_ in made_by(R7_)} == {None} and any("failed: mailbox full" in e for e in events(made_by(R7_)[0]["id"]))
+# mistakes
+was_ = whole_db()
+for kw_, words_, field_ in (({"past": "skip", "stop_after": "2026-10-31"}, "that date has passed", "stop_after"), ({"past": "draft", "start_date": "2020-01-01"}, "invoices at once", "start_date"), ({"repeat": "2d"}, "How often", "repeat"),
+                            ({"past": "email", "client_id": str(cn_)}, "has no email on the client list", "past"), ({"start_date": "0001-01-01"}, "First billing date", "start_date"), ({"stop_after": "2026-09-01"}, "after the first billing date", "stop_after")):
+    h_ = post("/billing/new", dict(WK_, **kw_), code=400).get_data(as_text=True); assert words_ in h_ and f'href="#{field_}"' in h_, kw_
+with A.app.app_context(): A.save_settings({"smtp_host": ""})
+assert "email sending isn" in post("/billing/new", dict(WK_, past="email"), code=400).get_data(as_text=True) and "(email sending isn't set up)" in get("/billing/new")
+with A.app.app_context(): A.save_settings({"smtp_host": "smtp.example.com"})
+# the preview of the form: its first invoice, nothing saved
+was_ = whole_db(); j_ = json.loads(post("/billing/preview", dict(WK_, past="draft"), code=200).get_data()); assert "Ads (Oct 1 – Oct 7, 2026)" in j_["page"] and j_["total"] == "$116.39" and whole_db() == was_
+j_ = json.loads(post("/billing/preview", dict(WK_, past="skip"), code=200).get_data()); assert "Nov 26 – Dec 2, 2026" in j_["page"]
+assert post("/billing/preview?as=pdf", WK_, code=200).data[:4] == b"%PDF" and "errors" in json.loads(post("/billing/preview", dict(WK_, client_id=""), code=400).get_data()) and whole_db() == was_
+j_ = json.loads(post(f"/billing/preview?rid={R1_}", {k_: v_ for k_, v_ in WK_.items() if k_ not in ("start_date", "repeat")}, code=200).get_data()); assert "Dec 10 – Dec 16, 2026" in j_["page"] and whole_db() == was_    # editing: the next one
+assert other.post(f"/billing/preview?rid={R1_}", data=dict(WK_, _csrf=csrf(other.get("/").get_data(as_text=True)))).status_code == 403
+# editing: fixed once there are invoices; before that the schedule can change, and saving without a change never bills again
+post(f"/billing/{R1_}/edit", dict(WK_, repeat="1m", start_date="2026-01-01", past="draft", item_price=["120"])); assert (plan_row(R1_)["repeat"], plan_row(R1_)["start_date"], len(made_by(R1_))) == ("1w", "2026-10-01", 10)
+R8_ = new_plan(start_date="2027-02-01"); assert not made_by(R8_); post(f"/billing/{R8_}/edit", dict(WK_, start_date="2026-11-01", repeat="2w", past="draft")); assert len(made_by(R8_)) == 3 and plan_row(R8_)["next_period_start"] == "2026-12-13"
+for x_ in made_by(R8_): post(f"/invoices/{x_['id']}/delete", {})
+post(f"/billing/{R8_}/edit", dict(WK_, start_date="2026-11-01", repeat="2w", past="draft", notes="Hi")); assert not made_by(R8_) and plan_row(R8_)["next_period_start"] == "2026-12-13"
+# pausing skips what goes by, in weeks too; an owner without rights can't email someone else's drafts
+post(f"/billing/{R1_}/status", {"action": "pause"}); A.today = lambda: _dt.date(2026, 12, 30)
+with mock.patch.object(A, "send_email", lambda *a, **k: None): post(f"/billing/{R1_}/status", {"action": "resume"}); assert [x_["period_start"] for x_ in made_by(R1_)][-2:] == ["2026-12-03", "2026-12-24"] and plan_row(R1_)["next_period_start"] == "2026-12-31"
+assert other.post(f"/billing/{R1_}/email-drafts", data={"_csrf": csrf(other.get("/").get_data(as_text=True))}).status_code == 403
+# created late (the app was off): due counts from the day it's made
+with A.app.test_request_context(), mock.patch.object(A, "send_email", lambda *a, **k: None): m_ = [i_ for i_ in A.run_billing(_dt.date(2027, 1, 20)) if row(i_)["recurring_id"] == R1_]
+assert [row(i_)["due_date"] for i_ in m_] == ["2027-02-03"] * 3 and [row(i_)["issue_date"] for i_ in m_] == ["2026-12-31", "2027-01-07", "2027-01-14"]
+# a database from before: every month, as it was
+A.today = real_today_
+with A.app.app_context(): A.x("ALTER TABLE recurring DROP COLUMN repeat"); A.x("ALTER TABLE items DROP COLUMN ship_base_cents"); A.x("ALTER TABLE invoices DROP COLUMN discount_base_cents"); A.x("ALTER TABLE invoices DROP COLUMN ship_base_cents")
+A.bootstrap(); A.bootstrap(); assert plan_row(R1_)["repeat"] is None and "Every month, the 1st to the end of the month" in get(f"/billing/{R1_}") and get("/billing") and get(f"/invoices/{v_[0]['id']}/edit")
+print("SCHEDULE TESTS PASSED")

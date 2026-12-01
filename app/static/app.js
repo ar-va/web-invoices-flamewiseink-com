@@ -111,41 +111,47 @@ function initInvoiceForm() {
     recalc();
   }
   function recalc() {
-    let sub = 0, taxable = 0, baseSub = 0, baseTaxable = 0;      // with the Card cost, and as typed
+    let sub = 0, taxable = 0, baseSub = 0, baseTaxable = 0, below = false;      // with the Card cost, and as typed
     // the same sum as raised() in app.py: whole numbers, so halves round the same way
     const incEl = document.getElementById('card_cost'), inc = Math.max(0, Math.round(num(incEl && incEl.value) * 100));
-    const raise = cents => (cents > 0 ? Math.round(cents * (10000 + inc) / 10000) : cents);
+    const raise = cents => Math.sign(cents) * Math.round(Math.abs(cents) * (10000 + inc) / 10000);
+    const see = (el, base) => { if (el) { el.hidden = raise(base) === base; el.textContent = 'Client sees ' + fmtMoney(raise(base)); } };
     tbody.querySelectorAll('.item-row').forEach(tr => {
       const q = tr.querySelector('input[name=item_qty]').value.trim() === '' ? 1 : num(tr.querySelector('input[name=item_qty]').value);
       const base = Math.round(num(tr.querySelector('input[name=item_price]').value) * 100), unit = raise(base);
       const amt = Math.round(q * unit), own = Math.round(q * base);
       const sees = tr.querySelector('.sees');
-      sees.hidden = unit === base; sees.textContent = 'Client sees ' + fmtMoney(unit);
+      see(sees, base);
+      if (base < 0) below = true;
       tr.querySelector('.amt').textContent = fmtMoney(amt);
       sub += amt; baseSub += own;
       if (tr.querySelector('.tax-box').checked) { taxable += amt; baseTaxable += own; }
     });
-    const typed = Math.round(num(document.getElementById('discount').value) * 100), disc = Math.max(0, Math.min(typed, sub));
+    const typed = Math.max(0, Math.round(num(document.getElementById('discount').value) * 100)), disc = Math.max(0, Math.min(raise(typed), sub));
     const rate = num(document.getElementById('tax_rate').value);
-    const shipOn = document.getElementById('ship');            // not on the monthly billing form
+    const shipOn = document.getElementById('ship');            // not on the recurring billing form
     const perItem = shipOn && document.querySelector('input[name=ship_mode][value=items]').checked;
-    let ship = 0;
-    if (shipOn && shipOn.checked) ship = !perItem ? Math.max(0, Math.round(num(document.getElementById('ship_cost').value) * 100))
-      : [...tbody.querySelectorAll('.item-row')].reduce((sum, tr) => {
-        const qv = tr.querySelector('input[name=item_qty]').value.trim();
-        return sum + Math.round((qv === '' ? 1 : num(qv)) * Math.max(0, Math.round(num(tr.querySelector('input[name=item_ship]').value) * 100)));
-      }, 0);
-    const taxShip = ship && document.getElementById('ship_taxable').checked ? ship : 0;
-    const taxFor = (s, t, d) => Math.round(((s ? t - d * t / s : 0) + taxShip) * rate / 100);
-    const tax = taxFor(sub, taxable, disc), baseDisc = Math.max(0, Math.min(typed, baseSub));
-    const byTransfer = baseSub - baseDisc + ship + taxFor(baseSub, baseTaxable, baseDisc);
+    let ship = 0, baseShip = 0;
+    if (shipOn && shipOn.checked && !perItem) { baseShip = Math.max(0, Math.round(num(document.getElementById('ship_cost').value) * 100)); ship = raise(baseShip); }
+    else if (shipOn && shipOn.checked) tbody.querySelectorAll('.item-row').forEach(tr => {
+      const qv = tr.querySelector('input[name=item_qty]').value.trim(), q = qv === '' ? 1 : num(qv);
+      const own = Math.max(0, Math.round(num(tr.querySelector('input[name=item_ship]').value) * 100));
+      baseShip += Math.round(q * own); ship += Math.round(q * raise(own));
+    });
+    const shipTaxed = shipOn && document.getElementById('ship_taxable').checked;
+    const taxFor = (s, t, d, sh) => Math.round(((s ? t - d * t / s : 0) + (shipTaxed ? sh : 0)) * rate / 100);
+    const tax = taxFor(sub, taxable, disc, ship), baseDisc = Math.max(0, Math.min(typed, baseSub));
+    const byTransfer = baseSub - baseDisc + baseShip + taxFor(baseSub, baseTaxable, baseDisc, baseShip);
+    see(document.getElementById('disc-sees'), typed);
+    see(document.getElementById('ship-sees'), perItem ? 0 : baseShip);
     document.getElementById('t-sub').textContent = fmtMoney(sub);
     const pct = inc / 100;
     ['t-raise-row', 't-raise-hint', 't-et-row'].forEach(id => { document.getElementById(id).hidden = !inc; });
-    document.getElementById('t-raise-label').textContent = 'Includes the ' + pct + '% card cost';
-    document.getElementById('t-raise').textContent = fmtMoney(sub - baseSub);
+    document.getElementById('t-raise-label').textContent = 'Saved by e-Transfer (' + pct + '%, tax included)';
     document.getElementById('t-et').textContent = fmtMoney(byTransfer);
-    document.getElementById('t-raise-hint').textContent = 'Type your own prices. Clients see them with the ' + pct + '% card cost ($' + (raise(10000) / 100).toFixed(2) + ' for $100.00) and pay without it by e-Transfer.';
+    document.getElementById('t-total-label').textContent = inc ? 'Total by card' : 'Total';
+    document.getElementById('t-raise-hint').textContent = 'Type your own prices. By e-Transfer clients pay exactly that plus tax. By card they pay ' + pct + '% more, already included in what they see ($' + (raise(10000) / 100).toFixed(2) + ' for $100.00).' +
+      (below && shipOn ? ' Already got a deposit? Record it as a payment instead of a line below $0, so the client sees the amount they paid.' : '');
     document.getElementById('t-tax').textContent = fmtMoney(tax);
     document.getElementById('t-tax-label').textContent = (document.getElementById('tax_name').value || 'Tax') + ' (' + rate + '%)';
     if (shipOn) {
@@ -154,7 +160,9 @@ function initInvoiceForm() {
       document.querySelectorAll('.ship-cell').forEach(el => (el.hidden = !(shipOn.checked && perItem)));
       document.querySelector('.ship-total').hidden = !!perItem;
     }
-    const total = fmtMoney(sub - disc + ship + tax), bar = document.getElementById('bar-total');
+    const total = fmtMoney(sub - disc + ship + tax), bar = document.getElementById('bar-total'), barEt = document.getElementById('bar-et');
+    document.getElementById('t-raise').textContent = fmtMoney(sub - disc + ship + tax - byTransfer);
+    if (barEt) { barEt.hidden = !inc; barEt.textContent = fmtMoney(byTransfer) + ' by e-Transfer'; }
     document.getElementById('t-total').textContent = total;
     if (bar) bar.textContent = total;
   }
@@ -273,18 +281,126 @@ function initPayMethod() {
   m.addEventListener('change', sync); sync();
 }
 
-function initScheduleHint(locked) {
-  const input = document.getElementById('start_date'), hint = document.getElementById('schedule-hint');
-  if (!input || !hint || locked) return;
-  const ord = n => n + ((n % 100 >= 11 && n % 100 <= 13) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'));
-  const show = () => {
-    const d = new Date(input.value + 'T12:00:00');
-    if (isNaN(d)) { hint.textContent = ''; return; }
-    const day = d.getDate();
-    const period = day === 1 ? 'the 1st to the end of each month' : `the ${ord(day)} to the ${ord(day - 1)} of each month`;
-    hint.textContent = `Billing periods run from ${period}. Each invoice is created and emailed on the first day of its period.`;
+// Recurring billing form: what the schedule means, and what to do with billing periods that went by (the server works it out)
+function initSchedule() {
+  const $ = id => document.getElementById(id);
+  const repeat = $('repeat'), start = $('start_date'), stop = $('stop_after'), hint = $('schedule-hint'), past = $('past');
+  if (!repeat || !past) return;
+  const was = repeat.value + start.value, editing = location.pathname.endsWith('/edit');
+  let last = 0, count = 0, timer;
+  const n = (k, one) => k + ' ' + one + (k === 1 ? '' : 's');
+  const sum = () => {
+    const how = past.querySelector('[name=past]:checked'), skip = !how || how.value === 'skip';
+    $('past-more').hidden = skip;
+    const each = num($('t-total').textContent) * 100;
+    $('past-sum').textContent = (each ? n(count, 'invoice') + ' × ' + fmtMoney(each) + ' = ' + fmtMoney(count * each) + '. ' : '') + 'Each one is due ' + past.dataset.due + '.';
   };
-  input.addEventListener('input', show); show();
+  const show = async () => {
+    const mine = ++last;
+    let j;
+    try {
+      const r = await fetch(repeat.dataset.periods + '?' + new URLSearchParams({ start: start.value, repeat: repeat.value, stop: stop.value }), { headers: { Accept: 'application/json' } });
+      j = await r.json();
+    } catch (_) { j = { ok: false }; }
+    if (mine !== last) return;                       // a newer choice is on its way
+    const went = j.ok && j.over > 0 && !(editing && was === repeat.value + start.value);
+    past.hidden = past.disabled = !went;
+    if (!j.ok) { hint.textContent = ''; return; }
+    hint.textContent = j.repeat + ': ' + j.first.join(', ') + (j.more ? ' and so on' : '') + '. ' +
+      (went ? 'After the ones below, each invoice is created and emailed on the first day of its billing period' + (j.next ? ', next on ' + j.next : '') + '.'
+        : 'Each invoice is created and emailed on the first day of its billing period.');
+    if (went && !j.next) hint.textContent = j.repeat + ': ' + j.first.join(', ') + (j.more ? ' and so on' : '') + '. All of them have started, so no more are created after these.';
+    if (!went) return;
+    count = j.started;
+    past.dataset.due = j.due;
+    $('past-legend').textContent = n(j.started, 'billing period') + ' already started';
+    past.querySelectorAll('.past-n').forEach(el => { el.textContent = j.started; });
+    $('past-skip').textContent = j.current ? ': start with the current one, ' + j.current : '';
+    past.querySelector('[value=skip]').disabled = !j.current && !j.next;
+    $('past-list').replaceChildren(...j.periods.map(t => Object.assign(document.createElement('li'), { textContent: t })));
+    sum();
+  };
+  const later = () => { clearTimeout(timer); timer = setTimeout(show, 250); };
+  [repeat, start, stop].forEach(el => el.addEventListener('input', later));
+  past.addEventListener('input', sum);
+  new MutationObserver(sum).observe($('t-total'), { childList: true, characterData: true, subtree: true });
+  show();
+}
+
+// The Preview: what the client gets, from the form as it is now or from a saved invoice. Nothing is saved or sent by looking
+function initPreview() {
+  const box = document.getElementById('preview');
+  if (!box || !box.showModal) return;
+  const $ = s => box.querySelector(s), frame = $('.pv-frame'), tabs = $('.pv-bar'), mail = $('.pv-mail'), status = $('.pv-status'), pdf = $('.pv-pdf');
+  const ok = [...box.querySelectorAll('.pv-foot .btn:not([data-preview-close])')];
+  let got = null, opener = null, last = 0;
+  const view = which => {
+    tabs.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === which)));
+    mail.hidden = which !== 'email';
+    frame.title = which === 'email' ? 'Email' : 'Client page';
+    frame.srcdoc = which === 'email' ? got.email.html : got.page;
+  };
+  const fail = errors => {
+    status.hidden = false; status.replaceChildren();
+    const p = document.createElement('p'), ul = document.createElement('ul');
+    p.textContent = errors.length > 1 ? 'Fix these first:' : 'Fix this first:';
+    errors.forEach(t => ul.append(Object.assign(document.createElement('li'), { textContent: t })));
+    status.append(p, ul); status.classList.add('bad');
+  };
+  const load = async btn => {
+    const mine = ++last, form = btn.dataset.previewForm && document.getElementById(btn.dataset.previewForm);
+    let url = btn.dataset.preview;
+    const to = btn.dataset.previewTo && document.getElementById(btn.dataset.previewTo).elements.to.value.trim();
+    if (to) url += (url.includes('?') ? '&' : '?') + 'to=' + encodeURIComponent(to);
+    got = null; frame.hidden = tabs.hidden = mail.hidden = true; frame.removeAttribute('srcdoc');
+    status.hidden = false; status.classList.remove('bad'); status.textContent = 'Preparing the preview…';
+    ok.forEach(b => { b.hidden = !!form; });
+    try {
+      const r = await fetch(url, form ? { method: 'POST', body: new FormData(form), headers: { Accept: 'application/json' } } : { headers: { Accept: 'application/json' } });
+      const j = await r.json();
+      if (mine !== last || !box.open) return;
+      if (j.errors) { fail(j.errors); return; }
+      got = j;
+    } catch (_) {
+      if (mine === last) fail(['The preview could not be loaded. Check your connection, or log in again.']);
+      return;
+    }
+    status.hidden = true; frame.hidden = tabs.hidden = false;
+    ok.forEach(b => { b.hidden = false; });
+    $('[data-view=email]').hidden = !got.email;
+    if (got.email) {
+      $('#pv-to').textContent = got.email.to || 'No email yet';
+      $('#pv-subject').textContent = got.email.subject;
+      $('#pv-file').textContent = got.email.file; $('#pv-file-row').hidden = !got.email.file;
+    }
+    const link = document.createElement(form ? 'button' : 'a');
+    link.className = 'btn small ghost';
+    link.innerHTML = 'PDF<span class="sr-only"> (opens in a new tab)</span>';
+    if (form) Object.assign(link, { type: 'submit' }) && Object.entries({ form: form.id, formaction: url + (url.includes('?') ? '&' : '?') + 'as=pdf', formtarget: '_blank', formmethod: 'post' }).forEach(([k, v]) => link.setAttribute(k, v));
+    else Object.assign(link, { href: btn.dataset.previewPdf, target: '_blank', rel: 'noopener' });
+    pdf.replaceChildren(link);
+    view(got.email ? 'email' : 'page');
+    announce('Preview ready');
+  };
+  document.querySelectorAll('[data-preview]').forEach(btn => {
+    btn.hidden = false;
+    btn.addEventListener('click', e => {
+      const form = btn.dataset.previewForm && document.getElementById(btn.dataset.previewForm);
+      if (form && !form.reportValidity()) return;
+      opener = btn;
+      box.showModal();
+      document.body.classList.add('no-scroll');
+      $('#preview-h').focus();
+      if (e.detail) move(box, 'translateY(8px)', 200);
+      load(btn);
+    });
+  });
+  tabs.addEventListener('click', e => { const b = e.target.closest('[data-view]'); if (b && got) view(b.dataset.view); });
+  box.addEventListener('click', e => { if (e.target === box || e.target.closest('[data-preview-close]')) box.close(); });
+  box.addEventListener('close', () => { last++; document.body.classList.remove('no-scroll'); frame.removeAttribute('srcdoc'); if (opener) opener.focus(); });
+  ok.forEach(b => b.addEventListener('click', () => {            // a field the browser refuses has to be seen
+    const f = b.form; if (f && !f.checkValidity()) { box.close(); setTimeout(() => f.reportValidity(), 0); }
+  }));
 }
 
 // Header: phone menu toggle; dropdowns close on outside click, Escape, or when another opens
@@ -361,6 +477,11 @@ function initAddress(box, formats) {
     ['line1', 'line2', 'city', 'postal'].forEach(k => { field(k).value = parts[k] || ''; });
     apply(parts.region || ''); summary();
   };
+  box.getAddress = () => {
+    const out = { country: country.value };
+    (formats[country.value] || formats['']).order.forEach(k => { out[k] = field(k).value.trim(); });
+    return out;
+  };
   country.addEventListener('change', () => { apply(); summary(); announce(country.selectedOptions[0].text + ': address fields updated'); });
   box.addEventListener('input', summary);
 }
@@ -383,21 +504,46 @@ function initClientPicker(input, clients) {
   const esc = t => String(t).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
   const exact = () => all.find(c => c.name.toLowerCase() === input.value.trim().toLowerCase());
 
-  function updateStatus() {
+  // What's filled in from the client list: only that is ever replaced or cleared, never what someone typed.
+  const box = document.querySelector('[data-address=addr]');
+  const PARTS = ['line1', 'line2', 'city', 'region', 'postal'];
+  const blank = a => !PARTS.some(k => a[k]);
+  const sameAddress = (a, b) => (blank(a) && blank(b)) || (a.country === b.country && PARTS.every(k => (a[k] || '') === (b[k] || '')));
+  const FIELDS = [['email', 'client_email'], ['phone', 'client_phone']].map(([key, id]) => {
+    const el = document.getElementById(id);
+    return { of: c => c[key] || '', get: () => el.value.trim(), set: v => { el.value = v; }, empty: v => !v, same: (a, b) => a === b, none: '' };
+  });
+  if (box && box.setAddress) FIELDS.push({ of: c => c.parts || {}, get: () => box.getAddress(), set: v => box.setAddress(v), empty: blank, same: sameAddress, none: {} });
+  let from = null;                                                // the client the details were filled in from
+  const fromList = f => from && !f.empty(f.get()) && f.same(f.get(), f.of(from));
+
+  function updateStatus(left) {                                   // left: the name is finished, not being typed
     const typed = input.value.trim(), match = exact();
     if (saveRow) saveRow.style.display = match || !typed ? 'none' : '';
     status.className = 'small combo-status' + (match ? ' saved' : '');
-    status.textContent = match ? '✓ Saved client: details filled in from the client list'
-      : typed ? 'New client' : '';
+    status.textContent = !match ? (typed ? 'New client' : '')
+      : !left ? '✓ Saved client'
+      : FIELDS.every(f => f.empty(f.of(match))) ? '✓ Saved client, with no contact details yet'
+      : FIELDS.every(f => f.same(f.get(), f.of(match))) ? '✓ Saved client: details filled in from the client list'
+      : '✓ Saved client. Some details here differ from the client list';
   }
   function fill(c) {
     input.value = c.name;
-    [['client_email', c.email], ['client_phone', c.phone]].forEach(([id, v]) => {
-      document.getElementById(id).value = v || '';
-    });
-    const box = document.querySelector('[data-address=addr]');
-    if (box && box.setAddress) box.setAddress(c.parts || {});
-    close(); updateStatus();
+    FIELDS.forEach(f => f.set(f.of(c)));
+    from = c;
+    close(); updateStatus(true);
+  }
+  // Leaving the name field: another client's details go, a saved client's fill what's empty
+  function settle() {
+    const match = exact(), was = from;
+    if (was && was !== match) {
+      const gone = FIELDS.filter(fromList);
+      gone.forEach(f => f.set(f.none));
+      from = null;
+      if (gone.length && !match && input.value.trim()) { updateStatus(true); status.textContent += `. ${was.name}'s details were cleared`; return; }
+    }
+    if (match) { FIELDS.forEach(f => { if (f.empty(f.get())) f.set(f.of(match)); }); from = match; }
+    updateStatus(true);
   }
   function render() {
     const q = input.value.trim().toLowerCase();
@@ -417,7 +563,7 @@ function initClientPicker(input, clients) {
   function close() { list.hidden = true; active = -1; input.setAttribute('aria-expanded', 'false'); }
   function choose(li) {
     if (!li) return;
-    if (li.dataset.new) { close(); updateStatus(); document.getElementById('client_email').focus(); return; }
+    if (li.dataset.new) { close(); document.getElementById('client_email').focus(); return; }
     if (li.dataset.i !== undefined) fill(shown[+li.dataset.i]);
   }
 
@@ -429,11 +575,13 @@ function initClientPicker(input, clients) {
     else if (e.key === 'ArrowUp') { e.preventDefault(); active = Math.max(active - 1, 0); render(); }
     else if (e.key === 'Enter' && !list.hidden && active >= 0) { e.preventDefault(); choose(list.querySelectorAll('li[role=option]')[active]); }
     else if (e.key === 'Escape') close();
-    else if (e.key === 'Tab') { const m = exact(); if (m && !document.getElementById('client_email').value) fill(m); close(); }
+    else if (e.key === 'Tab') close();
   });
   list.addEventListener('mousedown', e => { e.preventDefault(); choose(e.target.closest('li')); });
+  input.addEventListener('change', settle);
   input.addEventListener('blur', () => setTimeout(close, 100));
-  updateStatus();
+  if (input.dataset.new !== undefined) from = exact() || null;      // a new invoice opened from the client list
+  updateStatus(true);
 }
 
 // Read a JSON reply; if something in between (e.g. Cloudflare) answered with a web page, explain that instead
@@ -507,16 +655,18 @@ async function readJson(r) {
   window.addEventListener('hashchange', open); open();
 })();
 
+// A button that opens in a new tab (the Preview's PDF) leaves this page as it is
+const newTab = e => !!e.submitter && e.submitter.getAttribute('formtarget') === '_blank';
 // Unsaved changes: warn before leaving. Saving twice: the button is off while the first one is on its way
 document.querySelectorAll('form[data-guard]').forEach(f => {
   let dirty = false;
   f.addEventListener('input', () => { dirty = true; });
-  f.addEventListener('submit', () => { dirty = false; });
+  f.addEventListener('submit', e => { if (!newTab(e)) dirty = false; });
   window.addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });
 });
 document.addEventListener('submit', e => {
   const btn = e.submitter;
-  if (e.defaultPrevented || !btn || e.target.getAttribute('method') !== 'post') return;   // (a field may be named "method")
+  if (e.defaultPrevented || !btn || newTab(e) || e.target.getAttribute('method') !== 'post') return;   // (a field may be named "method")
   setTimeout(() => {
     btn.disabled = true; btn.setAttribute('aria-busy', 'true');
     if (btn.dataset.busy) { btn.dataset.label = btn.innerHTML; btn.style.minWidth = btn.offsetWidth + 'px'; btn.textContent = btn.dataset.busy; announce(btn.dataset.busy); }

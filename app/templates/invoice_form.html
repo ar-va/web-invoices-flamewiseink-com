@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_preview.html" import preview_dialog %}
 {% block title %}{{ 'New invoice' if is_new else 'Edit ' ~ inv.number }}{% endblock %}
 {% block content %}
 {% set has_errors = get_flashed_messages(category_filter=['error']) %}
@@ -11,7 +12,7 @@
     <h2 class="step-title" data-n="1">Who is it for?</h2>
     <label for="client_name" class="combo-label">Name</label>
     <div class="combo">
-      <input name="client_name" value="{{ inv.client_name }}" required id="client_name" autocomplete="off"
+      <input name="client_name" value="{{ inv.client_name }}" required id="client_name" autocomplete="off" {% if is_new %}data-new{% endif %}
              role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="client-options"
              placeholder="{{ 'Search saved clients or type a new name' if clients else 'Client name' }}">
       <ul class="combo-list" id="client-options" role="listbox" aria-label="Saved clients" hidden></ul>
@@ -89,12 +90,16 @@
   {% endif %}
 
   <div class="savebar">
-    <div class="sum"><span>Total{% if is_new %} · {{ s.invoice_prefix }}{{ s.next_number }}{% endif %}</span><strong id="bar-total">$0.00</strong></div>
+    <div class="sum"><span>Total{% if is_new %}<span class="no"> · {{ s.invoice_prefix }}{{ s.next_number }}</span>{% endif %}</span><strong id="bar-total">$0.00</strong><span class="et" id="bar-et" hidden></span></div>
     <a class="btn ghost cancel" href="{{ url_for('dashboard') if is_new else url_for('invoice_view', iid=inv.id) }}">Cancel</a>
+    <button type="button" class="btn ghost" data-preview="{{ url_for('invoice_new_preview') if is_new else url_for('invoice_preview', iid=inv.id) }}" data-preview-form="invoice-form" hidden>Preview</button>
     <button class="btn">{{ 'Create invoice' if is_new else 'Save changes' }}</button>
   </div>
 </form>
 
 <script id="clients-data" type="application/json">{{ clients|tojson }}</script>
 {% endblock %}
-{% block scripts %}<script>initInvoiceForm(); initReminders(); initDueChips();</script>{% endblock %}
+{% block dialogs %}
+{% call preview_dialog('Nothing is saved or sent yet.', 'Keep editing') %}<button class="btn" form="invoice-form">{{ 'Create invoice' if is_new else 'Save changes' }}</button>{% endcall %}
+{% endblock %}
+{% block scripts %}<script>initInvoiceForm(); initPreview(); initReminders(); initDueChips();</script>{% endblock %}

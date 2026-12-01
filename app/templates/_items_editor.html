@@ -40,12 +40,13 @@
 
   <div class="totals-edit">
     <div><span>Subtotal</span><span id="t-sub">$0.00</span></div>
-    <div id="t-raise-row" class="muted" hidden><span id="t-raise-label"></span><span id="t-raise"></span></div>
     <div><label for="discount" style="margin:0;font-weight:400">Discount $</label><input name="discount" value="{{ editor_discount or '' }}" inputmode="decimal" placeholder="0.00" id="discount"></div>
+    <div class="sees-row"><span></span><span class="hint sees" id="disc-sees" hidden></span></div>
     {% if show_shipping %}<div id="t-ship-row" {% if not inv.ship %}hidden{% endif %}><span>Shipping</span><span id="t-ship">$0.00</span></div>{% endif %}
     <div><span id="t-tax-label">Tax</span><span id="t-tax">$0.00</span></div>
-    <div class="grand"><span>Total</span><span id="t-total">$0.00</span></div>
-    <div id="t-et-row" class="save" hidden><span>By e-Transfer</span><span id="t-et">$0.00</span></div>
+    <div class="grand"><span id="t-total-label">Total</span><span id="t-total">$0.00</span></div>
+    <div id="t-et-row" class="save" hidden><span>Total by e-Transfer</span><span id="t-et">$0.00</span></div>
+    <div id="t-raise-row" class="muted small" hidden><span id="t-raise-label"></span><span id="t-raise"></span></div>
   </div>
 </section>
 

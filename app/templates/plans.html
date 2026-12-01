@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}Monthly billing{% endblock %}
+{% block title %}Recurring billing{% endblock %}
 {% block content %}
 <div class="view-head">
   <div>
-    <h1>Monthly billing</h1>
+    <h1>Recurring billing</h1>
     <p class="muted">Creates an invoice on the first day of each billing period, marks it sent and emails the client.</p>
   </div>
   <div class="btn-row">
@@ -11,18 +11,18 @@
     <form method="post" action="{{ url_for('plans_run') }}" class="inline"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <button class="btn ghost">Run billing check now</button></form>
     {% endif %}
-    {% if plans %}<a class="btn" href="{{ url_for('plan_new') }}">+ New monthly billing</a>{% endif %}
+    {% if plans %}<a class="btn" href="{{ url_for('plan_new') }}">+ New recurring billing</a>{% endif %}
   </div>
 </div>
 {% if plans %}
 <table class="list cards">
-  <thead><tr><th>Client</th><th>Period</th><th class="r">Per month</th><th>Next invoice</th><th>Status</th>{% if sees_all() %}<th>Set up by</th>{% endif %}</tr></thead>
+  <thead><tr><th>Client</th><th>Period</th><th class="r">Each invoice</th><th>Next invoice</th><th>Status</th>{% if sees_all() %}<th>Set up by</th>{% endif %}</tr></thead>
   <tbody>
   {% for r in plans %}
     <tr onclick="location.href='{{ url_for('plan_view', rid=r.id) }}'">
       <td><a href="{{ url_for('plan_view', rid=r.id) }}">{{ r.client_name }}</a></td>
-      <td data-label="Period">{{ schedule_label(r.anchor_day) }}</td>
-      <td data-label="Per month" class="r">{{ plan_total(r)|money }}</td>
+      <td data-label="Period">{{ plan_schedule(r) }}</td>
+      <td data-label="Each invoice" class="r">{{ plan_total(r)|money }}</td>
       <td data-label="Next invoice">{{ plan_next_label(r) or '—' }}</td>
       <td data-label="Status"><span class="badge {{ 'paid' if r.status == 'active' else ('partial' if r.status == 'paused' else 'void') }}">{{ r.status|status_label }}</span></td>
       {% if sees_all() %}<td data-label="Set up by" class="muted">{{ r.owner_name or '' }}</td>{% endif %}
@@ -31,6 +31,6 @@
   </tbody>
 </table>
 {% else %}
-<div class="empty card"><h2>No monthly billing yet</h2><p class="muted">Set it up once and the invoice goes out by itself every month.</p><a class="btn" href="{{ url_for('plan_new') }}">+ New monthly billing</a></div>
+<div class="empty card"><h2>No recurring billing yet</h2><p class="muted">Set it up once and the invoices go out by themselves, every week, month or year.</p><a class="btn" href="{{ url_for('plan_new') }}">+ New recurring billing</a></div>
 {% endif %}
 {% endblock %}

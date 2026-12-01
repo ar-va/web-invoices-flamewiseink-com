@@ -66,10 +66,15 @@
       <div>
         <label class="check"><input type="checkbox" name="etransfer_enabled" {% if s.etransfer_enabled == '1' %}checked{% endif %}> Show Interac e-Transfer instructions</label>
         <label>Default e-Transfer email <input name="etransfer_email" value="{{ s.etransfer_email }}"></label>
-        <label>Card cost % <span class="hint">What card payments cost you. It's included in item prices on new invoices and new monthly billing, and clients who pay by e-Transfer pay without it. You can change it on each one. 0 for none.</span>
+        <label>Card cost % <span class="hint">The credit card fee, built into the invoice: clients pay your price + tax by e-Transfer, and this much more by card. Used for new invoices and new recurring billing, and you can change it on each one. 0 for none.</span>
           <input name="card_cost" id="card_cost" value="{{ s.card_cost }}" inputmode="decimal"></label>
-        {% if s.card_cost not in ('0', '') %}{% set ex = price_example(s) %}{% if ex %}<p class="small" id="price-example">A {{ ex.item|money }} item shows as {{ ex.price|money }}. With {{ s.tax_name or 'tax' }}, clients pay <strong>{{ ex.card|money }}</strong> by card or <strong>{{ ex.etransfer|money }}</strong> by e-Transfer, which is your own price. It covers card rates up to {{ ex.covers }}%, charged on the total.</p>{% endif %}
+        {% if s.card_cost not in ('0', '') %}{% set ex = price_example(s) %}{% if ex %}<p class="small" id="price-example">Type {{ ex.item|money }} and clients pay <strong>{{ ex.etransfer|money }}</strong> by e-Transfer ({{ ex.item|money }} + {{ s.tax_name or 'tax' }}) or <strong>{{ ex.card|money }}</strong> by card. They save {{ (ex.card - ex.etransfer)|money }} by e-Transfer. The invoice shows the item at {{ ex.price|money }}. It covers card rates up to {{ ex.covers }}%, charged on the total.</p>{% endif %}
         <p class="small muted">Quote clients the price with the card cost. Ask your accountant how the e-Transfer price should be reported.</p>{% endif %}
+        {% if s.card_cost not in ('0', '') and s.helcim_fee != '1' %}{% set old_plans, old_drafts = without_card_cost() %}{% if old_plans or old_drafts %}
+        <div class="flash info" id="no-card-cost"><p>{{ both_words(old_plans|length, old_drafts|length)|capitalize }} {{ 'have' if old_plans|length + old_drafts|length > 1 else 'has' }} no card cost, so card and e-Transfer aren't {{ s.card_cost }}% apart: {% for r in old_plans %}<a href="{{ url_for('plan_view', rid=r.id) }}">{{ r.client_name }}</a>{{ ', ' if not loop.last or old_drafts }}{% endfor %}{% for i in old_drafts %}<a href="{{ url_for('invoice_view', iid=i.id) }}">{{ i.number }}</a>{{ ', ' if not loop.last }}{% endfor %}.</p>
+        <button class="btn small outline" form="card-cost-form" data-busy="Adding…">Add the {{ s.card_cost }}% card cost</button>
+        <p class="small" style="margin:.5rem 0 0">They go up {{ s.card_cost }}% by card. By e-Transfer clients pay the price you typed + {{ s.tax_name or 'tax' }}. Invoices already sent don't change.</p></div>
+        {% endif %}{% endif %}
         {% if s.helcim_fee == '1' and (s.etransfer_discount not in ('0', '') or s.card_cost not in ('0', '')) %}<p class="small danger">Card clients would pay Helcim's convenience fee as well as {{ 'the card cost' if s.card_cost not in ('0', '') else 'missing this discount' }}. Use one or the other.</p>{% endif %}
         <details class="plain-more" {% if s.etransfer_discount not in ('0', '') %}open{% endif %}><summary>Extra e-Transfer discount</summary>
           <label>Extra e-Transfer discount % <span class="hint">Off the price before tax, on top of leaving out the card cost. Tax stays as invoiced. Used for new invoices. 0 for none.</span>
@@ -163,6 +168,7 @@
 
   <div class="savebar"><div class="sum"><span>Changes apply after you save</span></div><button class="btn" data-busy="Saving…">Save settings</button></div>
 </form>
+<form method="post" id="card-cost-form" action="{{ url_for('add_card_cost') }}" onsubmit="return confirm('Add the {{ s.card_cost }}% card cost to all of them?')"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"></form>
 <div class="gap"></div>
 
 {% if s.helcim_fee == '1' and helcim_token %}

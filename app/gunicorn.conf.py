@@ -1,4 +1,4 @@
-# Gunicorn settings. Each worker starts the monthly billing loop; a file lock
+# Gunicorn settings. Each worker starts the recurring billing loop; a file lock
 # makes sure only one of them actually runs it.
 
 

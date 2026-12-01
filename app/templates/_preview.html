@@ -1,0 +1,25 @@
+{# The Preview: what the client gets, in a frame that runs nothing. Opened by [data-preview] (initPreview in app.js). The caller fills the foot #}
+{% macro preview_dialog(note, close='Close') %}
+<dialog class="preview" id="preview" aria-labelledby="preview-h">
+  <div class="pv-head">
+    <div><h2 id="preview-h" tabindex="-1">Preview</h2><p class="small muted">{{ note }}</p></div>
+    <button type="button" class="btn ghost pv-x" data-preview-close><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg><span class="sr-only">Close the preview</span></button>
+  </div>
+  <div class="pv-bar tabs" id="pv-tabs" hidden>
+    <button type="button" data-view="email">Email</button>
+    <button type="button" data-view="page">Client page</button>
+    <span class="pv-pdf"></span>
+  </div>
+  <dl class="pv-mail" hidden>
+    <div><dt>To</dt><dd id="pv-to"></dd></div>
+    <div><dt>Subject</dt><dd id="pv-subject"></dd></div>
+    <div id="pv-file-row"><dt>Attached</dt><dd id="pv-file"></dd></div>
+  </dl>
+  <div class="pv-status" role="status"></div>
+  <iframe class="pv-frame" title="Preview" sandbox="allow-same-origin" hidden></iframe>
+  <div class="pv-foot">
+    <button type="button" class="btn ghost" data-preview-close>{{ close }}</button>
+    {{ caller() if caller else '' }}
+  </div>
+</dialog>
+{% endmacro %}

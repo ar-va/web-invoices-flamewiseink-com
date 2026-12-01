@@ -11,9 +11,10 @@ Self-hosted invoice generator for the Ugreen NAS. Runs as one small container (~
 - Shared client list: pick a client to prefill their details
 - Saved items: prepared line items anyone can add (custom lines still allowed)
 - e-Transfer email dropdown (default + other emails from Settings)
-- Monthly billing: an invoice per billing period (e.g. 15th to 14th), created, marked sent and emailed automatically on the first day
+- Recurring billing: an invoice per billing period (every week, 2 weeks, 4 weeks, month, 3 months or year), created, marked sent and emailed automatically on the first day. It can start in the past: the billing periods that went by become drafts to check, are emailed, marked sent, or skipped
+- Preview: see the email, the client's page and the PDF before saving or sending
 - Reminders: emailed before, on and after the due date until it's paid. Set the default in Settings, change or remove them on any invoice
-- e-Transfer discount: an optional percentage off when the client pays by e-Transfer (default in Settings, changeable per invoice)
+- Card cost: the credit card fee as a percentage built into the invoice (default in Settings, changeable per invoice). By e-Transfer clients pay your price + tax, by card that plus the percentage
 - Shipping: one cost for the order or a cost for each product, with method, address and tracking number
 - Receipts emailed when a payment is recorded, and invoices attached to emails as PDFs
 - Refunds and credit notes (recorded; you send the money)
@@ -56,13 +57,21 @@ Secrets (passwords, Helcim token) live only in Portainer's environment variables
 4. In the app: Settings → Payments → paste into **Helcim API token** → Save settings. It shows **connected**.
 5. Test with a $1.00 invoice to yourself, then refund it in Helcim.
 
-## Offer an e-Transfer discount
+## Card cost and e-Transfer
 
-Settings → Payments → **e-Transfer discount %** → Save. New invoices (including monthly billing) use it, and you can change it on each one under *Tax and e-Transfer*. Invoices already made keep theirs.
+Settings → Payments → **Card cost %** → Save. Type your own prices on invoices; with 3% and 13% HST:
 
-- It's a percentage of the price before tax (after the invoice's own discount, shipping included). The tax stays as invoiced.
-- The client sees both amounts. When you record an e-Transfer of the lower amount, the invoice is settled; the CSV shows the discount separately from what was paid.
-- Quote the full price up front, don't add it at the end, and don't use it together with the convenience fee.
+| | $100 item |
+|---|---|
+| By e-Transfer | $100.00 + HST = **$113.00** |
+| By card | $113.00 + 3% = **$116.39** (the invoice shows $103.00 + HST) |
+| The client saves by e-Transfer | $3.39 |
+
+- It's in every amount you type: prices, shipping, the discount and lines below $0, so card is always 3% above e-Transfer. Record a deposit that was already paid as a payment, not as a line.
+- It's fixed on each invoice and each recurring billing when they're made. If some drafts or recurring billings have none, Settings → Payments lists them with a button that adds it. Sent invoices never change.
+- When you record an e-Transfer of the lower amount, the invoice is settled; the CSV shows the discount separately from what was paid.
+- Quote clients the card price, and don't use it together with Helcim's convenience fee.
+- **Extra e-Transfer discount %** (same place) takes a further percentage off the price before tax; the tax stays as invoiced.
 
 ## Charge the card fee to clients
 
@@ -172,14 +181,14 @@ To roll back: revert the last "Deploy ..." commit on GitHub.
 
 - `app/app.py` – the application (pages, saving, Helcim)
 - `app/lifecycle.py` – every invoice status, balance and permission rule, in one place
-- `app/billing.py` – monthly billing period dates
+- `app/billing.py` – how often recurring billing repeats and its billing period dates
 - `app/backup.py` – nightly encrypted backups and restore
 - `app/colors.py` – readable version of the accent colour
 - `app/reminders.py` – reminder rules
 - `app/pdf.py`, `app/fonts/` – PDFs and their fonts (Montserrat, Open Sans, DejaVu Sans; licences in the folder)
 - `app/static/fonts/` – Montserrat and Open Sans for the web (licences in the folder)
 - `app/reports.py` – report periods
-- `app/gunicorn.conf.py` – starts the scheduler: monthly billing, bank payments, receipts, reminders, backups (every 10 minutes, one process)
+- `app/gunicorn.conf.py` – starts the scheduler: recurring billing, bank payments, receipts, reminders, backups (every 10 minutes, one process)
 - `GLOSSARY.md` – what each invoice term and status means
 - `app/templates/` – pages (`_doc.html` is the invoice layout itself)
 - `app/static/` – styles and scripts

@@ -1,10 +1,12 @@
 {% extends "base.html" %}
+{% from "_preview.html" import preview_dialog %}
 {% block title %}{{ inv.number }}{% endblock %}
 {% block content %}
 {% set st = display_status(inv) %}
 {% set balance = balance_of(inv) %}
 {% set acts = acts or allowed(inv) %}
 {% set link = public_url(inv) %}
+{% set preview_attrs = ('data-preview="' ~ url_for('invoice_preview', iid=inv.id, kind='overdue' if display_status(inv) == 'overdue' else 'invoice') ~ '" data-preview-to="send-form" data-preview-pdf="' ~ url_for('invoice_pdf', iid=inv.id) ~ '"')|safe %}
 
 {% set offer = etransfer_offer(inv) %}
 {% set late = st == 'overdue' %}
@@ -12,7 +14,7 @@
   <div>
     <a class="back" href="{{ url_for('dashboard') }}">← Invoices</a>
     <h1>{{ inv.number }} <span class="badge {{ st }}">{{ st|status_label }}</span>{% if inv.refunded_cents %} <span class="badge void">{{ 'Refunded' if doc_state(inv) == 'refunded' else 'Partly refunded' }}</span>{% endif %}</h1>
-    <div class="muted">{% if not sees_all() and inv.created_by != current_user().id %}<span class="badge sent">shared with you</span> · {% endif %}{% if inv.recurring_id %}<a href="{{ url_for('plan_view', rid=inv.recurring_id) }}">Monthly billing</a> · {% endif %}{{ inv.client_name }}{% if balance != inv.total_cents or inv.status == 'void' %} · {{ inv.total_cents|money }}{% endif %}{% if balance > 0 and inv.status != 'void' %} · <strong class="{{ 'danger' if late }}">{{ balance|money }} {{ ('owed, ' ~ due_words(inv)) if due_words(inv) else 'due' }}</strong>{% endif %}</div>
+    <div class="muted">{% if not sees_all() and inv.created_by != current_user().id %}<span class="badge sent">shared with you</span> · {% endif %}{% if inv.recurring_id %}<a href="{{ url_for('plan_view', rid=inv.recurring_id) }}">Recurring billing</a> · {% endif %}{{ inv.client_name }}{% if balance != inv.total_cents or inv.status == 'void' %} · {{ inv.total_cents|money }}{% endif %}{% if balance > 0 and inv.status != 'void' %} · <strong class="{{ 'danger' if late }}">{{ balance|money }} {{ ('owed, ' ~ due_words(inv)) if due_words(inv) else 'due' }}</strong>{% endif %}</div>
     {% if inv.card_cost and inv.card_cost != '0' %}<div class="small muted">Prices include the {{ inv.card_cost }}% card cost{% if offer.discount %}. By e-Transfer: {{ offer.due|money }}{% endif %}</div>{% endif %}
   </div>
   <div class="btn-row">
@@ -61,13 +63,22 @@
       <h2>{% if inv.status == 'draft' %}Next: send it to {{ inv.client_name }}{% elif late %}Next: follow up{% else %}Waiting for payment{% endif %}</h2>
       <p class="small">{% if inv.status == 'draft' %}They'll get the invoice and a link to pay. Until then the link says it's being updated.{% elif late %}{{ balance|money }} is {{ due_words(inv) }}. Send a short, friendly reminder.{% else %}{{ balance|money }} is {{ due_words(inv) }}.{% if not inv.viewed_at %} The client hasn't opened the link yet.{% endif %}{% endif %}</p>
       {% if smtp %}
-      <form method="post" action="{{ url_for('invoice_email', iid=inv.id) }}">
+      <form method="post" id="send-form" action="{{ url_for('invoice_email', iid=inv.id) }}">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
         <label>Email to <input type="email" name="to" value="{{ inv.client_email or '' }}" placeholder="client@email.com" required></label>
-        {% if late %}<input type="hidden" name="kind" value="overdue"><button class="btn full" data-busy="Sending…">Email a reminder</button>
-        {% else %}<button class="btn full {{ '' if inv.status == 'draft' else 'outline' }}" data-busy="Sending…">{{ 'Email the invoice' if inv.status == 'draft' else 'Email it again' }}</button>{% endif %}
+        {% if late %}<input type="hidden" name="kind" value="overdue">{% endif %}
+        <div class="btn-col">
+        {% if inv.status == 'draft' %}
+        <button type="button" class="btn full" {{ preview_attrs }} hidden>Preview and email</button>
+        <button class="btn ghost full" data-busy="Sending…">Email without a preview</button>
+        {% else %}
+        <button class="btn full {{ '' if late else 'outline' }}" data-busy="Sending…">{{ 'Email a reminder' if late else 'Email it again' }}</button>
+        <button type="button" class="btn ghost full" {{ preview_attrs }} hidden>Preview</button>
+        {% endif %}
+        </div>
       </form>
       {% else %}
+      {% if inv.status == 'draft' %}<button type="button" class="btn ghost full" {{ preview_attrs }} style="margin-bottom:.6rem" hidden>Preview</button>{% endif %}
       <a class="btn full {{ '' if inv.status == 'draft' else 'outline' }}" href="mailto:{{ inv.client_email or '' }}?subject={{ mail_subject|urlencode }}&body={{ mail_text|urlencode }}">Open in email app</a>
       {% endif %}
       {% if 'send' in acts %}
@@ -308,4 +319,10 @@
   </div>
 </div>
 {% endblock %}
-{% block scripts %}<script>initPayMethod();</script>{% endblock %}
+{% block dialogs %}
+{% if inv.status in ('draft', 'sent', 'partial') and not bank_pending and not etransfer_said(inv.id) %}
+{% set label = 'Email the invoice' if inv.status == 'draft' else ('Email a reminder' if display_status(inv) == 'overdue' else 'Email it again') %}
+{% call preview_dialog('What ' ~ inv.client_name ~ ' gets. Nothing is sent until you press ' ~ label ~ '.' if smtp else 'What ' ~ inv.client_name ~ ' gets.') %}{% if smtp %}<button class="btn" form="send-form" data-busy="Sending…">{{ label }}</button>{% endif %}{% endcall %}
+{% endif %}
+{% endblock %}
+{% block scripts %}<script>initPayMethod(); initPreview();</script>{% endblock %}

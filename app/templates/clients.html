@@ -13,16 +13,16 @@
       <tbody>
       {% for c in clients %}
         <tr>
-          <td><strong>{{ c.name }}</strong>{% if c.plan_count %} <span class="badge sent">monthly</span>{% endif %}
+          <td><strong>{{ c.name }}</strong>{% if c.plan_count %} <span class="badge sent">recurring</span>{% endif %}
             {% if c.notes %}<div class="small muted pre">{{ c.notes }}</div>{% endif %}</td>
           <td data-label="Contact" class="small">{{ c.email or '' }}{% if c.phone %}<br>{{ c.phone }}{% endif %}</td>
           <td data-label="Invoices" class="r">{{ c.invoice_count }}</td>
           <td class="r plain"><div class="btn-row" style="justify-content:flex-end;flex-wrap:nowrap">
             <a class="btn small ghost" href="{{ url_for('invoice_new', client_id=c.id) }}">New invoice<span class="sr-only"> for {{ c.name }}</span></a>
-            <a class="btn small ghost wide-only" href="{{ url_for('plan_new', client_id=c.id) }}">Monthly<span class="sr-only"> billing for {{ c.name }}</span></a>
+            <a class="btn small ghost wide-only" href="{{ url_for('plan_new', client_id=c.id) }}">Recurring<span class="sr-only"> billing for {{ c.name }}</span></a>
             {% if sees_all() %}<a class="btn small ghost wide-only" href="{{ url_for('client_edit', cid=c.id) }}">Edit<span class="sr-only"> {{ c.name }}</span></a>{% endif %}
             <details class="menu phone-only"><summary class="btn small ghost">More<span class="sr-only"> for {{ c.name }}</span></summary>
-              <div class="menu-panel right"><a href="{{ url_for('plan_new', client_id=c.id) }}">Monthly billing</a>{% if sees_all() %}<a href="{{ url_for('client_edit', cid=c.id) }}">Edit client</a>{% endif %}</div>
+              <div class="menu-panel right"><a href="{{ url_for('plan_new', client_id=c.id) }}">Recurring billing</a>{% if sees_all() %}<a href="{{ url_for('client_edit', cid=c.id) }}">Edit client</a>{% endif %}</div>
             </details>
           </div></td>
         </tr>

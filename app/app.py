@@ -17,6 +17,7 @@ import smtplib
 import sqlite3
 import time
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 from email.message import EmailMessage
@@ -320,17 +321,21 @@ def bootstrap():
                              ("catalog", "ship_cents", "INTEGER NOT NULL DEFAULT 0"),
                              ("clients", "address_parts", "TEXT"),        # its fields (addresses.py); NULL: only the text in address
                              ("items", "base_cents", "INTEGER"),          # the price before the Card cost; NULL: the same
+                             ("items", "ship_base_cents", "INTEGER"), ("invoices", "ship_base_cents", "INTEGER"),          # likewise
+                             ("invoices", "discount_base_cents", "INTEGER"),
                              ("payments", "discount_cents", "INTEGER NOT NULL DEFAULT 0"), ("payments", "receipt", "TEXT"),
                              ("payments", "discount_tax_cents", "INTEGER NOT NULL DEFAULT 0"),          # the tax inside the discount
                              ("refunds", "discount_back_tax_cents", "INTEGER NOT NULL DEFAULT 0")):
         if name not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {col}")
     if "card_cost" not in {r[1] for r in con.execute("PRAGMA table_info(recurring)")}:
-        # Monthly billing already agreed with clients keeps its prices and the discount it had
+        # Recurring billing already agreed with clients keeps its prices and the discount it had
         con.execute("ALTER TABLE recurring ADD COLUMN card_cost TEXT")
         con.execute("ALTER TABLE recurring ADD COLUMN etransfer_discount TEXT")
         row = con.execute("SELECT value FROM settings WHERE key='etransfer_discount'").fetchone()
         con.execute("UPDATE recurring SET card_cost='0', etransfer_discount=?", (row[0] if row else "0",))
+    if "repeat" not in {r[1] for r in con.execute("PRAGMA table_info(recurring)")}:
+        con.execute("ALTER TABLE recurring ADD COLUMN repeat TEXT")            # how often (billing.REPEATS); NULL: every month
     if "fee" not in {r[1] for r in con.execute("PRAGMA table_info(helcim_sessions)")}:
         con.execute("ALTER TABLE helcim_sessions ADD COLUMN fee INTEGER")      # NULL: opened before this was recorded
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_inv_period ON invoices(recurring_id, period_start) "
@@ -374,6 +379,36 @@ def _close_db(_exc):
     con = g.pop("db", None)
     if con is not None:
         con.close()
+
+
+class _NeverSaved(sqlite3.Connection):
+    """Changes made through it are seen by it alone, then thrown away."""
+
+    def commit(self):
+        pass
+
+    def __exit__(self, *exc):
+        return False
+
+
+@contextmanager
+def never_saved():
+    """Everything inside works on the database as usual, and nothing of it stays: what would this look like?"""
+    keep = g.pop("db", None)
+    con = sqlite3.connect(DB_PATH, timeout=15, factory=_NeverSaved)
+    try:
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys=ON")
+        g.db = con
+        g.pop("settings", None)
+        yield con
+    finally:
+        con.rollback()
+        con.close()
+        g.pop("settings", None)
+        g.pop("db", None)
+        if keep is not None:
+            g.db = keep
 
 
 def q(sql, args=(), one=False):
@@ -539,9 +574,8 @@ def line_amount(qty, unit_cents):
 
 
 def raised(cents, percent):
-    """A unit price with the Card cost. $0 and negative lines (deposits, credits) stay as they are."""
-    if cents <= 0:
-        return cents
+    """An amount with the Card cost: prices, shipping, the discount and lines below $0 alike, so paying by card always costs the
+    e-Transfer amount plus the same percentage."""
     return int((Decimal(cents) * (100 + Decimal(str(percent or "0"))) / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
@@ -564,9 +598,9 @@ def price_example(s, cents=10000):
 
 app.jinja_env.globals["price_example"] = price_example
 
-SHIP_FIELDS = ("ship", "ship_mode", "ship_method", "ship_cents", "ship_taxable", "ship_to", "ship_to_parts", "ship_tracking")
+SHIP_FIELDS = ("ship", "ship_mode", "ship_method", "ship_cents", "ship_taxable", "ship_to", "ship_to_parts", "ship_tracking", "ship_base_cents")
 NO_SHIPPING = {"ship": 0, "ship_mode": "total", "ship_method": "", "ship_cents": 0, "ship_taxable": 1, "ship_to": "", "ship_to_parts": None,
-               "ship_tracking": ""}
+               "ship_tracking": "", "ship_base_cents": None}
 
 
 def shipping_of(data):
@@ -694,7 +728,7 @@ def etransfer_offer(inv):
     if Decimal(str(inv["card_cost"] or "0")) > 0:
         items = [{"amount_cents": line_amount(r["qty"], base_of(r)), "taxable": r["taxable"]}
                  for r in q("SELECT * FROM items WHERE invoice_id=?", (inv["id"],))]
-        base = compute_totals(items, inv["tax_rate"], inv["discount_cents"], inv["ship_cents"], bool(inv["ship_taxable"]))
+        base = compute_totals(items, inv["tax_rate"], base_of(inv, "discount_cents"), base_of(inv, "ship_cents"), bool(inv["ship_taxable"]))
         cost, tax = inv["total_cents"] - base["total"], inv["tax_cents"] - base["tax"]
         price -= cost - tax
     extra = int((price * Decimal(str(inv["etransfer_discount"] or "0")) / 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
@@ -1036,7 +1070,8 @@ ERROR_FIELDS = (("Client name", "client_name"), ("Client email", "client_email")
                 ("Shipping cost", "ship_cost"), ("Reminder", "reminders"), ("Use at most", "reminders"),
                 ("e-Transfer discount", "etransfer_discount"), ("Card cost", "card_cost"), ("Tax rate", "tax_rate"), ("tax rate", "tax_rate"),
                 ("Invoice number", "number"), ("Next invoice number", "next_number"), ("Accent", "accent_color"),
-                ("Email port", "smtp_port"), ("Refund", "refund"), ("Credit", "credit"), ("Report dates", "from"), ("Default due days", "default_due_days"), ("Wrong email", "email"))
+                ("Email port", "smtp_port"), ("Refund", "refund"), ("Credit", "credit"), ("Report dates", "from"), ("Default due days", "default_due_days"), ("Wrong email", "email"),
+                ("How often", "repeat"), ("First billing date", "start_date"), ("Stop after", "stop_after"), ("Past billing periods", "past"), ("Choose a client", "client_id"))
 
 
 def error_field(message):
@@ -1115,10 +1150,10 @@ def parse_invoice_form(form, keep_increase="0", old=None):
     except ValueError as e:
         errors.append(str(e))
     try:
-        data["discount_cents"] = max(0, to_cents(data["discount"]))
+        data["discount_base_cents"] = max(0, to_cents(data["discount"]))
     except ValueError as e:
         errors.append(f"Discount: {e}")
-        data["discount_cents"] = 0
+        data["discount_base_cents"] = 0
 
     data["card_cost"] = form.get("card_cost", keep_increase or "0").strip() or "0"
     try:
@@ -1127,11 +1162,12 @@ def parse_invoice_form(form, keep_increase="0", old=None):
     except ValueError as e:
         errors.append(str(e))
         percent = "0"
+    data["discount_cents"] = raised(data["discount_base_cents"], percent)
     items, item_errors = parse_items(form, percent)
     errors += item_errors
     data["save_client"] = form.get("save_client") == "1"
     data["reminders_given"], data["reminders"], rem_errors = parse_reminders(form)
-    data["ship_given"], shipping, ship_errors = parse_shipping(form, items, old)
+    data["ship_given"], shipping, ship_errors = parse_shipping(form, items, old, percent)
     data.update(shipping)
     data["discount_given"] = "etransfer_discount" in form
     data["etransfer_discount"] = form.get("etransfer_discount", "").strip() or "0"
@@ -1158,13 +1194,13 @@ def check_etransfer_discount(text):
 MOST_DISCOUNT = 20
 
 
-def parse_shipping(form, items, old=None):
+def parse_shipping(form, items, old=None, percent="0"):
     """The Shipping section of the invoice form -> (was it there, fields, errors). old: the invoice being edited."""
     if not form.get("ship_form"):
         return False, {}, []
     if form.get("ship") != "1":
         for it in items:
-            it["ship_cents"] = 0
+            it["ship_cents"] = it["ship_base_cents"] = 0
         return True, dict(NO_SHIPPING, ship_cost=""), []
     errors, raw = [], form.get("ship_cost", "").strip()
     per_item = form.get("ship_mode") == "items"
@@ -1181,25 +1217,28 @@ def parse_shipping(form, items, old=None):
     elif out["ship_where"] == "client":
         out["ship_to"] = ""
     if per_item:
-        out["ship_cents"] = sum(line_shipping(it) for it in items)
+        for it in items:
+            it["ship_cents"] = raised(it["ship_base_cents"], percent)
+        out["ship_cents"], out["ship_base_cents"] = (sum(line_shipping(it, k) for it in items) for k in ("ship_cents", "ship_base_cents"))
         return True, out, errors
     for it in items:
-        it["ship_cents"] = 0
+        it["ship_cents"] = it["ship_base_cents"] = 0
     try:
-        out["ship_cents"] = to_cents(raw)
-        if out["ship_cents"] < 0:
+        base = to_cents(raw)
+        if base < 0:
             raise ValueError("can't be less than $0")
     except ValueError as e:
         errors.append(f"Shipping cost: {e}")
-        out["ship_cents"] = 0
+        base = 0
+    out.update(ship_base_cents=base, ship_cents=raised(base, percent))
     return True, out, errors
 
 
-def line_shipping(it):
+def line_shipping(it, key="ship_cents"):
     """Shipping of one line when each product has its own cost: quantity x cost."""
-    if not it.get("ship_cents"):
+    if not it.get(key):
         return 0
-    return int((Decimal(str(it.get("qty") or 0)) * it["ship_cents"]).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    return int((Decimal(str(it.get("qty") or 0)) * it[key]).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
 def parse_reminders(form):
@@ -1234,21 +1273,21 @@ def parse_items(form, increase="0"):
         if not desc and not price_s.strip():
             continue
         ship_s = ships[idx].strip() if idx < len(ships) else ""
-        row = {"description": desc, "qty": qty_s, "price": price_s, "taxable": taxable, "ship": ship_s, "ship_cents": 0}
+        row = {"description": desc, "qty": qty_s, "price": price_s, "taxable": taxable, "ship": ship_s, "ship_cents": 0, "ship_base_cents": 0}
         try:
             if not desc:
                 raise ValueError("needs a description")
             qty = to_decimal(qty_s or "1", "quantity")
             base = to_cents(price_s)
             unit = raised(base, increase)
-            row["ship_cents"] = to_cents(ship_s)
+            row["ship_base_cents"] = row["ship_cents"] = to_cents(ship_s)          # parse_shipping() adds the increase
             if row["ship_cents"] < 0:
                 raise ValueError("shipping can't be less than $0")
             row.update(qty=str(qty), unit_cents=unit, base_cents=base,
                        amount_cents=int((qty * unit).quantize(Decimal("1"), rounding=ROUND_HALF_UP)))
         except ValueError as e:
             errors.append(f"Line {idx + 1}: {e}")
-            row.update(unit_cents=0, amount_cents=0, ship_cents=0)
+            row.update(unit_cents=0, amount_cents=0, ship_cents=0, ship_base_cents=0)
         items.append(row)
     if not items:
         errors.append("Add at least one line item.")
@@ -1276,18 +1315,45 @@ def _form_context(inv, items, is_new):
                 rem_default=R.describe(offsets), rem_default_on=default_on)
 
 
+def read_new_invoice(form):
+    s = settings()
+    data, items, errors = parse_invoice_form(form, s["card_cost"])
+    if not data["discount_given"] and not errors:
+        data["etransfer_discount"] = s["etransfer_discount"]
+    return data, items, errors
+
+
+def read_invoice_edit(form, inv):
+    """(fields, lines, errors, the status it will have) of an invoice being edited."""
+    data, items, errors = parse_invoice_form(form, inv["card_cost"], inv)
+    if not data["reminders_given"]:
+        data["reminders"] = inv["reminders"]
+    if not data["ship_given"]:
+        data.update(shipping_of(inv), ship_mode="total")       # the lines' own costs weren't sent: keep the sum
+    if not data["discount_given"]:
+        data["etransfer_discount"] = inv["etransfer_discount"]
+    if data["number"] and data["number"] != inv["number"]:
+        if q("SELECT 1 FROM invoices WHERE number=? AND id<>?", (data["number"], inv["id"]), one=True):
+            errors.append(f"Invoice number {data['number']} is already used.")
+    new_status = inv["status"]
+    if not errors:
+        try:
+            new_status = L.after_edit(state(inv), invoice_totals(items, data)["total"])
+        except L.LifecycleError as e:
+            errors.append(str(e))
+    return data, items, errors, new_status
+
+
 @app.route("/invoices/new", methods=["GET", "POST"])
 @login_required()
 def invoice_new():
     s = settings()
     if request.method == "POST":
-        data, items, errors = parse_invoice_form(request.form, s["card_cost"])
+        data, items, errors = read_new_invoice(request.form)
         if errors:
             for e in errors:
                 flash(e, "error")
             return render_template("invoice_form.html", **_form_context(data, items, True)), 400
-        if not data["discount_given"]:
-            data["etransfer_discount"] = s["etransfer_discount"]
         iid = save_invoice(None, data, items)
         _remember_new_etransfer(data)
         flash("Invoice created.", "ok")
@@ -1327,23 +1393,7 @@ def invoice_edit(iid):
     except L.LifecycleError as e:
         return refuse(iid, e)
     if request.method == "POST":
-        data, items, errors = parse_invoice_form(request.form, inv["card_cost"], inv)
-        if not data["reminders_given"]:
-            data["reminders"] = inv["reminders"]
-        if not data["ship_given"]:
-            data.update(shipping_of(inv), ship_mode="total")       # the lines' own costs weren't sent: keep the sum
-        if not data["discount_given"]:
-            data["etransfer_discount"] = inv["etransfer_discount"]
-        if data["number"] and data["number"] != inv["number"]:
-            if q("SELECT 1 FROM invoices WHERE number=? AND id<>?", (data["number"], iid), one=True):
-                errors.append(f"Invoice number {data['number']} is already used.")
-        new_status = inv["status"]
-        if not errors:
-            try:
-                total = invoice_totals(items, data)["total"]
-                new_status = L.after_edit(state(inv), total)
-            except L.LifecycleError as e:
-                errors.append(str(e))
+        data, items, errors, new_status = read_invoice_edit(request.form, inv)
         if errors:
             for e in errors:
                 flash(e, "error")
@@ -1354,19 +1404,20 @@ def invoice_edit(iid):
         return redirect(url_for("invoice_view", iid=iid))
     rows = q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (iid,))
     items = [{"description": r["description"], "qty": fmt_qty(r["qty"]), "price": plain_money(base_of(r)),
-              "taxable": bool(r["taxable"]), "ship": plain_money(r["ship_cents"]) if r["ship_cents"] else ""}
+              "taxable": bool(r["taxable"]), "ship": plain_money(base_of(r, "ship_cents")) if r["ship_cents"] else ""}
              for r in rows]
     data = dict(inv)
     if any(r["base_cents"] is None for r in rows):
         data["card_cost"] = "0"            # these prices are final: don't add it to them
-    data["discount"] = plain_money(inv["discount_cents"]) if inv["discount_cents"] else ""
-    data["ship_cost"] = plain_money(inv["ship_cents"]) if inv["ship_cents"] else ""
+    data["discount"] = plain_money(base_of(inv, "discount_cents")) if inv["discount_cents"] else ""
+    data["ship_cost"] = plain_money(base_of(inv, "ship_cents")) if inv["ship_cents"] else ""
     return render_template("invoice_form.html", **_form_context(data, items, False))
 
 
-def base_of(item):
-    """What staff typed for a line, before the Card cost."""
-    return item["unit_cents"] if item["base_cents"] is None else item["base_cents"]
+def base_of(row, key="unit_cents"):
+    """What staff typed, before the Card cost: a line's price or shipping, an invoice's discount or shipping."""
+    base = row["base_cents" if key == "unit_cents" else key.replace("_cents", "_base_cents")]
+    return row[key] if base is None else base
 
 
 def _next_number(con):
@@ -1421,19 +1472,46 @@ def _insert_invoice(con, data, items, owner_id, status, created_event, recurring
 
 def _save_shipping(con, iid, data):
     s_ = shipping_of(data)
-    con.execute("UPDATE invoices SET " + ",".join(f"{k}=?" for k in SHIP_FIELDS) + ", etransfer_discount=?, card_cost=?, client_address_parts=? WHERE id=?",
-                [s_[k] for k in SHIP_FIELDS] + [data.get("etransfer_discount"), data.get("card_cost"), data.get("client_address_parts"), iid])
+    con.execute("UPDATE invoices SET " + ",".join(f"{k}=?" for k in SHIP_FIELDS) + ", etransfer_discount=?, card_cost=?, client_address_parts=?, "
+                "discount_base_cents=? WHERE id=?",
+                [s_[k] for k in SHIP_FIELDS] + [data.get("etransfer_discount"), data.get("card_cost"), data.get("client_address_parts"),
+                                                data.get("discount_base_cents"), iid])
 
 
 def _insert_items(con, table, key, owner_id, items, with_amount):
     for pos, it in enumerate(items):
-        # an invoice keeps both prices; monthly billing keeps what was typed and adds the increase each time
+        # an invoice keeps both prices; recurring billing keeps what was typed and adds the increase each time
         base = it.get("base_cents", it["unit_cents"])
-        cols = f"{key},position,description,qty,unit_cents,taxable" + (",amount_cents,ship_cents,base_cents" if with_amount else "")
+        cols = f"{key},position,description,qty,unit_cents,taxable" + (",amount_cents,ship_cents,base_cents,ship_base_cents" if with_amount else "")
         vals = [owner_id, pos, it["description"], it["qty"], it["unit_cents"] if with_amount else base, 1 if it["taxable"] else 0]
         if with_amount:
-            vals += [it["amount_cents"], it.get("ship_cents", 0), base]
+            vals += [it["amount_cents"], it.get("ship_cents", 0), base, it.get("ship_base_cents")]
         con.execute(f"INSERT INTO {table}({cols}) VALUES({','.join('?' * len(vals))})", vals)
+
+
+def has_card_cost(row):
+    return (row["card_cost"] or "0") != "0"
+
+
+def with_card_cost(inv, percent):
+    """A saved invoice's lines, and its discount and shipping, with this Card cost on what was typed."""
+    items = []
+    for r in q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (inv["id"],)):
+        base, ship = base_of(r), base_of(r, "ship_cents")
+        unit = raised(base, percent)
+        items.append({"description": r["description"], "qty": r["qty"], "unit_cents": unit, "base_cents": base, "taxable": bool(r["taxable"]),
+                      "amount_cents": line_amount(r["qty"], unit), "ship_cents": raised(ship, percent), "ship_base_cents": ship})
+    disc, ship = base_of(inv, "discount_cents"), base_of(inv, "ship_cents")
+    per_item = inv["ship_mode"] == "items"
+    return items, {"discount_base_cents": disc, "discount_cents": raised(disc, percent), "ship_base_cents": ship,
+                   "ship_cents": sum(line_shipping(it) for it in items) if per_item else raised(ship, percent)}
+
+
+def without_card_cost():
+    """(recurring billings, drafts) that don't have the Card cost yet: their clients pay the typed price by card too."""
+    return (q("""SELECT r.*, c.name AS client_name FROM recurring r JOIN clients c ON c.id=r.client_id
+                 WHERE r.status!='ended' AND COALESCE(r.card_cost,'0')='0' ORDER BY c.name COLLATE NOCASE"""),
+            q("SELECT * FROM invoices WHERE status=? AND paid_cents=0 AND total_cents>0 AND COALESCE(card_cost,'0')='0' ORDER BY id", (L.DRAFT,)))
 
 
 def save_invoice(iid, data, items, old=None, new_status=L.DRAFT):
@@ -1518,6 +1596,66 @@ def invoice_view(iid):
                            share_ids=share_ids, shared_people=shared_people, ad_users=ad_users,
                            mail_subject=mail_subject, mail_text=mail_text, bank_pending=bank_pending(iid),
                            rem_list=reminder_list(inv), rem_own=inv["reminders"] is not None)
+
+
+def as_sent(iid, to="", kind="invoice"):
+    """What the client gets, for the Preview: the email and their page. Call inside never_saved(): a draft shows as sent."""
+    inv = get_invoice(iid)
+    if inv["status"] == L.DRAFT:
+        with db() as con:
+            set_status(con, inv, L.after_send(state(inv)))
+        inv = get_invoice(iid)
+    items, payments = invoice_bundle(iid)
+    page = render_template("public_invoice.html", inv=inv, items=items, payments=payments, preview=False, just_paid=False,
+                           bank_pending=bank_pending(iid), public=True)
+    out = {"number": inv["number"], "total": money(inv["total_cents"]), "page": _inert(page)}
+    if smtp_ready():
+        subject, _, html = invoice_email_parts(inv, for_preview=True, kind=kind)
+        out["email"] = {"to": to or inv["client_email"] or "", "subject": subject, "html": _inert(html),
+                        "file": pdf_name("Invoice", inv["number"]) if settings()["attach_pdf"] == "1" else ""}
+    return out
+
+
+def _inert(html):
+    """For the Preview's frame, which runs no scripts and opens nothing: a link there does nothing instead of replacing the preview."""
+    return re.sub(r"<head[^>]*>", lambda m: m.group(0) + '<base target="_blank">', html, count=1)
+
+
+def _preview_errors(errors):
+    return jsonify(errors=errors), 400
+
+
+def _preview_invoice(iid, data, items, old=None, new_status=L.DRAFT):
+    """The Preview of an invoice form: saved, shown, and thrown away."""
+    with never_saved():
+        shown = save_invoice(iid, data, items, old=old, new_status=new_status)
+        if request.args.get("as") == "pdf":
+            inv = get_invoice(shown)
+            return _send_pdf(invoice_pdf_bytes(inv), pdf_name("Invoice", inv["number"]))
+        return jsonify(as_sent(shown))
+
+
+@app.post("/invoices/preview")
+@login_required()
+def invoice_new_preview():
+    data, items, errors = read_new_invoice(request.form)
+    return _preview_errors(errors) if errors else _preview_invoice(None, data, items)
+
+
+@app.route("/invoices/<int:iid>/preview", methods=["GET", "POST"])
+@login_required()
+def invoice_preview(iid):
+    inv = get_invoice(iid)
+    if request.method == "GET":
+        kind = request.args.get("kind") if request.args.get("kind") in BY_HAND else "invoice"
+        with never_saved():
+            return jsonify(as_sent(iid, request.args.get("to", "").strip()[:200], kind))
+    try:
+        L.require(state(inv), actor(), L.EDIT)
+    except L.LifecycleError as e:
+        return _preview_errors([str(e)])
+    data, items, errors, new_status = read_invoice_edit(request.form, inv)
+    return _preview_errors(errors) if errors else _preview_invoice(iid, data, items, inv, new_status)
 
 
 @app.post("/invoices/<int:iid>/share")
@@ -1646,13 +1784,13 @@ def invoice_duplicate(iid):
     data = {k: inv[k] for k in ("client_name", "client_email", "client_phone", "client_address", "tax_name",
                                  "tax_rate", "notes", "terms", "etransfer_email", "reminders", "etransfer_discount",
                                  "card_cost", "client_address_parts")}
+    if not has_card_cost(inv) and has_card_cost(s):         # made before there was one: the copy follows Settings
+        data.update(card_cost=s["card_cost"], etransfer_discount=s["etransfer_discount"])
     data.update(issue_date=day.isoformat(),
-                due_date=(day + timedelta(days=int(s["default_due_days"] or 0))).isoformat(),
-                discount_cents=inv["discount_cents"], number="", save_client=False)
-    data.update(shipping_of(inv), ship_tracking="")         # a new parcel gets its own tracking number
-    items = [{"description": r["description"], "qty": r["qty"], "unit_cents": r["unit_cents"], "base_cents": base_of(r),
-              "taxable": bool(r["taxable"]), "amount_cents": r["amount_cents"], "ship_cents": r["ship_cents"]}
-             for r in q("SELECT * FROM items WHERE invoice_id=? ORDER BY position", (iid,))]
+                due_date=(day + timedelta(days=int(s["default_due_days"] or 0))).isoformat(), number="", save_client=False)
+    items, amounts = with_card_cost(inv, data["card_cost"])
+    data.update(shipping_of(inv), **amounts)
+    data["ship_tracking"] = ""                              # a new parcel gets its own tracking number
     new_id = save_invoice(None, data, items)
     flash(f"Copied {inv['number']} into a new draft.", "ok")
     return redirect(url_for("invoice_edit", iid=new_id))
@@ -2877,7 +3015,7 @@ def client_delete(cid):
     if not c:
         abort(404)
     if q("SELECT 1 FROM recurring WHERE client_id=? AND status!='ended'", (cid,), one=True):
-        flash(f"{c['name']} has active monthly billing. Stop it first.", "error")
+        flash(f"{c['name']} has active recurring billing. Stop it first.", "error")
         return redirect(url_for("client_edit", cid=cid))
     with db() as con:
         con.execute("UPDATE invoices SET client_id=NULL WHERE client_id=?", (cid,))
@@ -2949,7 +3087,7 @@ def catalog_update(item_id):
 
 
 # --------------------------------------------------------------------------
-# Monthly billing (recurring invoices)
+# Recurring billing (recurring invoices)
 # --------------------------------------------------------------------------
 
 
@@ -2965,7 +3103,7 @@ def plan_or_404(rid):
 
 
 def plan_items(rid):
-    """The lines each invoice gets: what was typed, with this Monthly billing's Card cost added."""
+    """The lines each invoice gets: what was typed, with this Recurring billing's Card cost added."""
     percent = q("SELECT card_cost FROM recurring WHERE id=?", (rid,), one=True)["card_cost"]
     out = []
     for r in q("SELECT * FROM recurring_items WHERE recurring_id=? ORDER BY position", (rid,)):
@@ -2976,8 +3114,12 @@ def plan_items(rid):
     return out
 
 
-def plan_total(r):
-    return compute_totals(plan_items(r["id"]), r["tax_rate"], r["discount_cents"])["total"]
+def plan_total(r, card=True):
+    """What each invoice comes to. card=False: as typed, what it costs by e-Transfer (leaving out an extra discount)."""
+    items = plan_items(r["id"])
+    if not card:
+        items = [dict(it, amount_cents=line_amount(it["qty"], it["base_cents"])) for it in items]
+    return compute_totals(items, r["tax_rate"], raised(r["discount_cents"], r["card_cost"]) if card else r["discount_cents"])["total"]
 
 
 def plan_next_label(r):
@@ -2986,27 +3128,47 @@ def plan_next_label(r):
     nxt = date.fromisoformat(r["next_period_start"])
     if r["stop_after"] and nxt > date.fromisoformat(r["stop_after"]):
         return ""
-    return f"{datefmt(nxt.isoformat())} ({B.period_label(r['anchor_day'], nxt)})"
+    return f"{datefmt(nxt.isoformat())} ({B.period_label(B.Schedule.from_row(r), nxt)})"
 
 
-app.jinja_env.globals.update(plan_total=plan_total, plan_next_label=plan_next_label,
-                             schedule_label=B.schedule_label)
+def plan_schedule(r):
+    """e.g. 'Every week, Thursday to Wednesday'."""
+    return f"{B.repeat_label(r['repeat'])}, {B.schedule_label(B.Schedule.from_row(r))}"
+
+
+def plan_period(r, inv):
+    return B.period_label(B.Schedule.from_row(r), date.fromisoformat(inv["period_start"]))
+
+
+app.jinja_env.globals.update(plan_total=plan_total, plan_next_label=plan_next_label, plan_schedule=plan_schedule,
+                             plan_period=plan_period, repeat_label=B.repeat_label, REPEATS=B.REPEATS)
+
+# What to do with billing periods that went by before Recurring billing is set up
+PAST = ("draft", "email", "sent", "skip")
 
 
 def _parse_plan_form(form, keep=None):
-    """keep: the Monthly billing being edited, for what the form leaves out."""
+    """keep: the Recurring billing being edited, for what the form leaves out."""
     errors = []
     data = {k: form.get(k, "").strip() for k in ("tax_name", "notes", "terms",
                                                   "start_date", "stop_after", "discount")}
     data["client_id"] = form.get("client_id", type=int)
+    data["repeat"] = form.get("repeat", (keep["repeat"] if keep else None) or "1m")
+    data["past"] = form.get("past") if form.get("past") in PAST else "skip"
+    data["past_dates"] = "today" if form.get("past_dates") == "today" else "period"
     data["etransfer_email"], data["etransfer_is_new"] = chosen_etransfer(form)
     if data["etransfer_is_new"] and not data["etransfer_email"]:
         errors.append("Type the new e-Transfer email, or pick one from the list.")
     data["tax_rate"] = form.get("tax_rate", "0").strip() or "0"
     if not data["client_id"] or not q("SELECT 1 FROM clients WHERE id=?", (data["client_id"],), one=True):
         errors.append("Choose a client from the client list.")
+    if data["repeat"] not in B.REPEATS:
+        errors.append("How often: choose one from the list.")
+        data["repeat"] = "1m"
     try:
         data["start"] = date.fromisoformat(data["start_date"])
+        if not 2000 <= data["start"].year <= 2100:
+            raise ValueError
     except ValueError:
         errors.append("First billing date is missing or invalid.")
         data["start"] = None
@@ -3017,7 +3179,11 @@ def _parse_plan_form(form, keep=None):
         except ValueError:
             errors.append("Stop date is invalid.")
     if data["stop"] and data["start"] and data["stop"] < data["start"]:
-        errors.append("The stop date is before the first billing date.")
+        errors.append("Stop after: choose a date after the first billing date.")
+    data["schedule"] = B.Schedule(data["start"], data["repeat"]) if data["start"] else None
+    data["schedule_new"] = not keep or (keep["start_date"], keep["repeat"] or "1m") != (data["start_date"], data["repeat"])
+    if data["schedule"] and data["schedule_new"]:
+        errors += _past_errors(data)
     if data["etransfer_email"] and not EMAIL_RE.match(data["etransfer_email"]):
         errors.append("e-Transfer email doesn't look right.")
     try:
@@ -3042,8 +3208,34 @@ def _parse_plan_form(form, keep=None):
     return data, items, errors + item_errors
 
 
+def billing_started(s, stop):
+    """The billing periods that started by today, and how many of them are over."""
+    day = min(today(), stop) if stop else today()
+    started = B.index_of(s, day) + 1 if s.start <= day else 0
+    over = started - 1 if started and B.period_end(s, B.nth(s, started - 1)) >= today() else started
+    return started, over
+
+
+def _past_errors(data):
+    started, over = billing_started(data["schedule"], data["stop"])
+    if not over:
+        data["past"] = "skip"                        # nothing went by: the form's choice doesn't matter
+    if data["past"] == "skip":
+        if over and over == started:
+            return ["Stop after: that date has passed, so no invoice would be created. Choose what to do with the billing periods that went by."]
+        return []
+    if started > B.MOST_AT_ONCE:
+        return [f"First billing date: that makes {started} invoices at once. {B.MOST_AT_ONCE} is the most, so choose a later date."]
+    client = q("SELECT name, email FROM clients WHERE id=?", (data["client_id"],), one=True)
+    if data["past"] == "email" and not smtp_ready():
+        return ["Past billing periods: email sending isn't set up, so make drafts or mark them sent."]
+    if data["past"] == "email" and client and not client["email"]:
+        return [f"Past billing periods: {client['name']} has no email on the client list, so make drafts or mark them sent."]
+    return []
+
+
 def _plan_form_context(plan, items, is_new, locked_start=False):
-    return dict(plan=plan, items=items, is_new=is_new, locked_start=locked_start,
+    return dict(plan=plan, items=items, is_new=is_new, locked_start=locked_start, smtp=smtp_ready(),
                 clients=q("SELECT id, name, email FROM clients ORDER BY name COLLATE NOCASE"),
                 catalog=catalog_items())
 
@@ -3070,34 +3262,117 @@ def plan_new():
             for e in errors:
                 flash(e, "error")
             return render_template("plan_form.html", **_plan_form_context(data, items, True)), 400
-        ts = now_iso()
-        first = B.first_period_start(data["start"], today())
         with db() as con:
-            cur = con.execute(
-                """INSERT INTO recurring(client_id,start_date,anchor_day,next_period_start,stop_after,status,tax_name,
-                   tax_rate,discount_cents,notes,terms,etransfer_email,created_by,created_at,updated_at,
-                   card_cost,etransfer_discount)
-                   VALUES(?,?,?,?,?,'active',?,?,?,?,?,?,?,?,?,?,?)""",
-                (data["client_id"], data["start"].isoformat(), data["start"].day, first.isoformat(),
-                 data["stop"].isoformat() if data["stop"] else None, data["tax_name"], data["tax_rate"],
-                 data["discount_cents"], data["notes"], data["terms"], data["etransfer_email"] or None,
-                 current_user()["id"], ts, ts, data["card_cost"], data["etransfer_discount"]))
-            rid = cur.lastrowid
-            _insert_items(con, "recurring_items", "recurring_id", rid, items, with_amount=False)
+            rid, made = _insert_plan(con, data, items)
         _remember_new_etransfer(data)
-        made = run_billing()
-        msg = "Monthly billing set up."
-        if made:
-            msg += f" The first invoice ({len(made)}) was created and sent now."
-        flash(msg, "ok")
-        return redirect(url_for("plan_view", rid=rid))
+        return _after_schedule(rid, data, made, "Recurring billing set up.")
     s = settings()
     plan = {"client_id": request.args.get("client_id", type=int), "start_date": today().isoformat(),
-            "stop_after": "", "tax_name": s["tax_name"], "tax_rate": s["tax_rate"], "discount": "",
+            "stop_after": "", "repeat": "1m", "past": "draft", "past_dates": "period",
+            "tax_name": s["tax_name"], "tax_rate": s["tax_rate"], "discount": "",
             "notes": s["default_notes"], "terms": s["default_terms"], "etransfer_email": s["etransfer_email"],
             "card_cost": s["card_cost"], "etransfer_discount": s["etransfer_discount"]}
     return render_template("plan_form.html", **_plan_form_context(
         plan, [{"description": "", "qty": "1", "price": "", "taxable": True}], True))
+
+
+def _insert_plan(con, data, items):
+    """Save new Recurring billing and the invoices for the periods that went by, in the caller's transaction."""
+    ts = now_iso()
+    first = B.first_period_start(data["schedule"], today(), data["past"] != "skip")
+    rid = con.execute(
+        """INSERT INTO recurring(client_id,start_date,anchor_day,next_period_start,stop_after,status,tax_name,
+           tax_rate,discount_cents,notes,terms,etransfer_email,created_by,created_at,updated_at,
+           card_cost,etransfer_discount,repeat)
+           VALUES(?,?,?,?,?,'active',?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (data["client_id"], data["start"].isoformat(), data["start"].day, first.isoformat(),
+         data["stop"].isoformat() if data["stop"] else None, data["tax_name"], data["tax_rate"],
+         data["discount_cents"], data["notes"], data["terms"], data["etransfer_email"] or None,
+         current_user()["id"], ts, ts, data["card_cost"], data["etransfer_discount"], data["repeat"])).lastrowid
+    _insert_items(con, "recurring_items", "recurring_id", rid, items, with_amount=False)
+    return rid, _bill_past(con, rid, data)
+
+
+def _bill_past(con, rid, data):
+    """Invoices for every billing period that already started, as chosen on the form, in the caller's transaction: either all
+    of them are made or none. Nothing is emailed here.
+    """
+    if data["past"] == "skip":
+        return []
+    r = con.execute("SELECT * FROM recurring WHERE id=?", (rid,)).fetchone()
+    s, made, day = B.Schedule.from_row(r), [], today()
+    starts = B.due_period_starts(s, date.fromisoformat(r["next_period_start"]), day, data["stop"])
+    for start in starts:
+        made.append(_period_invoice(con, r, start, day, draft=data["past"] != "sent", emailed=False,
+                                    issued=day if data["past_dates"] == "today" else start))
+    if starts:
+        nxt = B.next_period_start(s, starts[-1])
+        con.execute("UPDATE recurring SET next_period_start=?, status=CASE WHEN ? THEN 'ended' ELSE status END WHERE id=?",
+                    (nxt.isoformat(), bool(data["stop"] and nxt > data["stop"]), rid))
+    return made
+
+
+def _after_schedule(rid, data, made, msg):
+    """After saving a schedule: email what was asked for, say what happened."""
+    if not made:
+        now = run_billing()
+        flash(msg + (" The first invoice was created and sent now." if now else ""), "ok")
+        return redirect(url_for("plan_view", rid=rid))
+    n = f"{len(made)} invoice{'s' if len(made) != 1 else ''}"
+    if data["past"] == "email":
+        who = current_user()["name"]
+        _kick(lambda: send_drafts(made, who))
+        flash(f"{msg} Emailing {n} now.", "ok")
+        return redirect(url_for("plan_view", rid=rid, sending=len(made)))
+    flash(f"{msg} {n} made" + (" as drafts. Check them, then send." if data["past"] == "draft" else " and marked sent."), "ok")
+    return redirect(url_for("plan_view", rid=rid))
+
+
+@app.route("/billing/periods")
+@login_required()
+def plan_periods():
+    """For the form: what a schedule means, in words and numbers."""
+    try:
+        s = B.Schedule(date.fromisoformat(request.args.get("start", "")), request.args.get("repeat", "1m"))
+        stop = date.fromisoformat(request.args["stop"]) if request.args.get("stop") else None
+        if s.repeat not in B.REPEATS or not 2000 <= s.start.year <= 2100 or (stop and stop < s.start):
+            raise ValueError
+    except ValueError:
+        return jsonify(ok=False)
+    started, over = billing_started(s, stop)
+    first = [B.nth(s, k) for k in range(3)]
+    first = [d for d in first if not stop or d <= stop]
+    shown = min(started, B.MOST_AT_ONCE)
+    return jsonify(ok=True, repeat=B.repeat_label(s.repeat), first=[B.period_label(s, d) for d in first],
+                   more=not stop or B.nth(s, 3) <= stop, started=started, over=over, most=B.MOST_AT_ONCE,
+                   periods=[B.period_label(s, B.nth(s, k)) for k in range(shown)],
+                   current=B.period_label(s, B.nth(s, started - 1)) if started > over else "",
+                   next=datefmt(B.nth(s, started).isoformat()) if not stop or B.nth(s, started) <= stop else "",
+                   due=datefmt((today() + timedelta(days=int(settings()["default_due_days"] or 0))).isoformat()))
+
+
+@app.post("/billing/preview")
+@login_required()
+def plan_preview():
+    """The Preview of a Recurring billing form: its first invoice."""
+    old = plan_or_404(request.args.get("rid", type=int)) if request.args.get("rid") else None
+    form = request.form.copy()
+    if old and "start_date" not in form:
+        form["start_date"] = old["start_date"]
+    data, items, errors = _parse_plan_form(form, old)
+    if errors:
+        return _preview_errors(errors)
+    with never_saved() as con:
+        rid, _ = _insert_plan(con, dict(data, past="skip"), items)
+        r = con.execute("SELECT * FROM recurring WHERE id=?", (rid,)).fetchone()
+        many = data["past"] != "skip"
+        start = date.fromisoformat(old["next_period_start"]) if old and not data["schedule_new"] else B.first_period_start(data["schedule"], today(), many)
+        iid = _period_invoice(con, r, start, max(start, today()), draft=True, emailed=False,
+                              issued=today() if many and data["past_dates"] == "today" else start)
+        if request.args.get("as") == "pdf":
+            inv = get_invoice(iid)
+            return _send_pdf(invoice_pdf_bytes(inv), pdf_name("Invoice", inv["number"]))
+        return jsonify(as_sent(iid))
 
 
 @app.route("/billing/<int:rid>")
@@ -3105,7 +3380,55 @@ def plan_new():
 def plan_view(rid):
     r = plan_or_404(rid)
     invoices = q("SELECT * FROM invoices WHERE recurring_id=? ORDER BY period_start DESC", (rid,))
-    return render_template("plan_view.html", r=r, items=plan_items(rid), invoices=invoices)
+    return render_template("plan_view.html", r=r, items=plan_items(rid), invoices=invoices, smtp=smtp_ready(),
+                           drafts=drafts_to_send(rid), sending=request.args.get("sending", type=int))
+
+
+def drafts_to_send(rid):
+    """This Recurring billing's drafts that the person may email."""
+    return [i for i in q("SELECT * FROM invoices WHERE recurring_id=? AND status=? ORDER BY period_start", (rid, L.DRAFT)) if L.EMAIL in allowed(i)]
+
+
+@app.post("/billing/<int:rid>/email-drafts")
+@login_required()
+def plan_email_drafts(rid):
+    plan_or_404(rid)
+    ids = [i["id"] for i in drafts_to_send(rid) if i["client_email"]] if smtp_ready() else []
+    if not ids:
+        flash("There are no drafts to email right now.", "info")
+        return redirect(url_for("plan_view", rid=rid))
+    who = current_user()["name"]
+    _kick(lambda: send_drafts(ids, who))
+    flash(f"Emailing {len(ids)} invoice{'s' if len(ids) != 1 else ''} now. Each one shows in its Activity.", "ok")
+    return redirect(url_for("plan_view", rid=rid, sending=len(ids)))
+
+
+def send_drafts(ids, who):
+    """Email each draft and mark it sent. Claimed first, so it can't go out twice; one that fails is a draft again."""
+    sent = []
+    for iid in ids:
+        inv = q("SELECT * FROM invoices WHERE id=?", (iid,), one=True)
+        if not inv or inv["status"] != L.DRAFT or not inv["client_email"]:
+            continue
+        new = L.after_send(state(inv))
+        with db() as con:
+            if not con.execute("UPDATE invoices SET status=? WHERE id=? AND status=?", (new, iid, L.DRAFT)).rowcount:
+                continue
+            set_status(con, inv, new)
+        if new == L.PAID:
+            add_event(iid, "Not emailed: nothing to pay")
+            continue
+        try:
+            send_invoice_email(q("SELECT * FROM invoices WHERE id=?", (iid,), one=True), inv["client_email"])
+        except Exception as e:  # noqa: BLE001
+            log.exception("Email failed for %s", inv["number"])
+            with db() as con:
+                con.execute("UPDATE invoices SET status=?, sent_at=NULL WHERE id=? AND status=? AND viewed_at IS NULL", (L.DRAFT, iid, new))
+                add_event(iid, f"Email to {inv['client_email']} failed: {e}", con)
+            continue
+        add_event(iid, f"Emailed to {inv['client_email']} by {who}")
+        sent.append(iid)
+    return sent
 
 
 @app.route("/billing/<int:rid>/edit", methods=["GET", "POST"])
@@ -3113,13 +3436,13 @@ def plan_view(rid):
 def plan_edit(rid):
     r = plan_or_404(rid)
     if r["status"] == "ended":
-        flash("This monthly billing has ended. Set up a new one instead.", "error")
+        flash("This recurring billing has ended. Set up a new one instead.", "error")
         return redirect(url_for("plan_view", rid=rid))
     has_invoices = bool(q("SELECT 1 FROM invoices WHERE recurring_id=?", (rid,), one=True))
     if request.method == "POST":
         form = request.form.copy()
         if has_invoices:
-            form["start_date"] = r["start_date"]          # schedule is fixed once billing started
+            form["start_date"], form["repeat"] = r["start_date"], r["repeat"] or "1m"     # fixed once billing started
         data, items, errors = _parse_plan_form(form, r)
         if errors:
             for e in errors:
@@ -3127,23 +3450,22 @@ def plan_edit(rid):
             return render_template("plan_form.html", **_plan_form_context(dict(data, id=rid), items, False,
                                                                           has_invoices)), 400
         nxt = r["next_period_start"]
-        if not has_invoices:
-            nxt = B.first_period_start(data["start"], today()).isoformat()
+        if data["schedule_new"]:
+            nxt = B.first_period_start(data["schedule"], today(), data["past"] != "skip").isoformat()
         with db() as con:
             con.execute("""UPDATE recurring SET client_id=?,start_date=?,anchor_day=?,next_period_start=?,stop_after=?,
                            tax_name=?,tax_rate=?,discount_cents=?,notes=?,terms=?,etransfer_email=?,updated_at=?,
-                           card_cost=?,etransfer_discount=? WHERE id=?""",
+                           card_cost=?,etransfer_discount=?,repeat=? WHERE id=?""",
                         (data["client_id"], data["start"].isoformat(), data["start"].day, nxt,
                          data["stop"].isoformat() if data["stop"] else None, data["tax_name"], data["tax_rate"],
                          data["discount_cents"], data["notes"], data["terms"], data["etransfer_email"] or None,
-                         now_iso(), data["card_cost"], data["etransfer_discount"], rid))
+                         now_iso(), data["card_cost"], data["etransfer_discount"], data["repeat"], rid))
             con.execute("DELETE FROM recurring_items WHERE recurring_id=?", (rid,))
             _insert_items(con, "recurring_items", "recurring_id", rid, items, with_amount=False)
+            made = _bill_past(con, rid, data) if data["schedule_new"] else []
         _remember_new_etransfer(data)
-        run_billing()
-        flash("Saved. Invoices already created keep their original details.", "ok")
-        return redirect(url_for("plan_view", rid=rid))
-    plan = dict(r)
+        return _after_schedule(rid, data, made, "Saved. Invoices already created keep their original details." if has_invoices else "Saved.")
+    plan = dict(r, repeat=r["repeat"] or "1m", past="draft", past_dates="period")
     plan["discount"] = plain_money(r["discount_cents"]) if r["discount_cents"] else ""
     items = [{"description": i["description"], "qty": fmt_qty(i["qty"]), "price": plain_money(i["base_cents"]),
               "taxable": i["taxable"]} for i in plan_items(rid)]
@@ -3161,14 +3483,14 @@ def plan_status(rid):
     elif action == "resume" and r["status"] == "paused":
         # skip periods that started while paused
         nxt = max(date.fromisoformat(r["next_period_start"]),
-                  B.first_period_start(date.fromisoformat(r["start_date"]), today()))
+                  B.first_period_start(B.Schedule.from_row(r), today()))
         x("UPDATE recurring SET status='active', next_period_start=?, updated_at=? WHERE id=?",
           (nxt.isoformat(), now_iso(), rid))
         made = run_billing()
-        flash("Resumed." + (" This month's invoice was created and sent." if made else ""), "ok")
+        flash("Resumed." + (" The current billing period's invoice was created and sent." if made else ""), "ok")
     elif action == "stop" and r["status"] != "ended":
         x("UPDATE recurring SET status='ended', updated_at=? WHERE id=?", (now_iso(), rid))
-        flash("Monthly billing stopped. Invoices already sent are not affected.", "ok")
+        flash("Recurring billing stopped. Invoices already sent are not affected.", "ok")
     return redirect(url_for("plan_view", rid=rid))
 
 
@@ -3182,15 +3504,15 @@ def plans_run():
 
 
 def run_billing(day=None):
-    """Create (and email) every monthly invoice that is due. Safe to run any time, from any process."""
+    """Create (and email) every Recurring billing invoice that is due. Safe to run any time, from any process."""
     day = day or today()
     created = []
     for r in q("SELECT * FROM recurring WHERE status='active'"):
-        stop = date.fromisoformat(r["stop_after"]) if r["stop_after"] else None
-        for start in B.due_period_starts(r["anchor_day"], date.fromisoformat(r["next_period_start"]), day, stop):
-            iid = _create_period_invoice(r, start)
+        s, stop = B.Schedule.from_row(r), date.fromisoformat(r["stop_after"]) if r["stop_after"] else None
+        for start in B.due_period_starts(s, date.fromisoformat(r["next_period_start"]), day, stop):
+            iid = _create_period_invoice(r, start, day)
             x("UPDATE recurring SET next_period_start=? WHERE id=? AND next_period_start<=?",
-              (B.next_period_start(r["anchor_day"], start).isoformat(), r["id"], start.isoformat()))
+              (B.next_period_start(s, start).isoformat(), r["id"], start.isoformat()))
             if iid:
                 created.append(iid)
                 _email_period_invoice(iid)
@@ -3200,29 +3522,37 @@ def run_billing(day=None):
     return created
 
 
-def _create_period_invoice(r, start):
+def _create_period_invoice(r, start, day):
+    try:
+        with db() as con:
+            return _period_invoice(con, r, start, day)
+    except sqlite3.IntegrityError:
+        return None          # another process already created this period
+
+
+def _period_invoice(con, r, start, day, draft=False, emailed=True, issued=None):
+    """One billing period's invoice, inside the caller's transaction. It's due counting from the day it's made (or issued, if
+    later), so one for a period that went by isn't late at once.
+    """
     client = q("SELECT * FROM clients WHERE id=?", (r["client_id"],), one=True)
     if not client:
-        log.error("Monthly billing #%s: client %s missing", r["id"], r["client_id"])
+        log.error("Recurring billing #%s: client %s missing", r["id"], r["client_id"])
         return None
-    label = B.period_label(r["anchor_day"], start)
+    label, issued = B.period_label(B.Schedule.from_row(r), start), issued or start
     items = [dict(it, description=f"{it['description']} ({label})") for it in plan_items(r["id"])]
     data = {"client_name": client["name"], "client_email": client["email"] or "", "client_phone": client["phone"] or "",
             "client_address": client["address"] or "", "client_address_parts": client["address_parts"], "client_id": client["id"],
-            "issue_date": start.isoformat(),
-            "due_date": (start + timedelta(days=int(settings()["default_due_days"] or 0))).isoformat(),
-            "tax_name": r["tax_name"], "tax_rate": r["tax_rate"], "discount_cents": r["discount_cents"],
+            "issue_date": issued.isoformat(),
+            "due_date": (max(issued, day) + timedelta(days=int(settings()["default_due_days"] or 0))).isoformat(),
+            "tax_name": r["tax_name"], "tax_rate": r["tax_rate"], "discount_base_cents": r["discount_cents"],
+            "discount_cents": raised(r["discount_cents"], r["card_cost"]),
             "notes": r["notes"], "terms": r["terms"], "etransfer_email": r["etransfer_email"],
             "etransfer_discount": r["etransfer_discount"], "card_cost": r["card_cost"]}
-    total = compute_totals(items, r["tax_rate"], r["discount_cents"])["total"]
-    status = L.after_send(L.Invoice(L.DRAFT, total, 0, data["due_date"], r["created_by"]))
-    try:
-        with db() as con:
-            return _insert_invoice(con, data, items, r["created_by"], status,
-                                   f"Created and marked sent by monthly billing ({label})",
-                                   recurring_id=r["id"], period_start=start.isoformat())
-    except sqlite3.IntegrityError:
-        return None          # another process already created this period
+    total = compute_totals(items, r["tax_rate"], data["discount_cents"])["total"]
+    status = L.DRAFT if draft else L.after_send(L.Invoice(L.DRAFT, total, 0, data["due_date"], r["created_by"]))
+    what = "Created as a draft" if draft else ("Created and marked sent" if emailed else "Created and marked sent, not emailed,")
+    return _insert_invoice(con, data, items, r["created_by"], status, f"{what} by recurring billing ({label})",
+                           recurring_id=r["id"], period_start=start.isoformat())
 
 
 def _email_period_invoice(iid):
@@ -3245,7 +3575,7 @@ def _email_period_invoice(iid):
 
 
 def start_scheduler(interval=600):
-    """Run monthly billing, bank payment checks, Reminders and the nightly backup if due, every `interval`
+    """Run recurring billing, bank payment checks, Reminders and the nightly backup if due, every `interval`
     seconds in one process (file lock), started per worker."""
     import fcntl
     import threading
@@ -3258,7 +3588,7 @@ def start_scheduler(interval=600):
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     holder = True
-                    log.info("Monthly billing scheduler running (pid %s)", os.getpid())
+                    log.info("Recurring billing scheduler running (pid %s)", os.getpid())
                 except OSError:
                     pass
             if holder:
@@ -3266,9 +3596,9 @@ def start_scheduler(interval=600):
                     with app.test_request_context(base_url=BASE_URL or "http://localhost/"):
                         made = run_billing()
                     if made:
-                        log.info("Monthly billing created invoices %s", made)
+                        log.info("Recurring billing created invoices %s", made)
                 except Exception:  # noqa: BLE001
-                    log.exception("Monthly billing run failed")
+                    log.exception("Recurring billing run failed")
                 for job in (check_bank_payments, run_receipts, tell_about_etransfers, run_reminders):        # in this order: no Reminder once it cleared
                     try:
                         with app.test_request_context(base_url=BASE_URL or "http://localhost/"):
@@ -3282,7 +3612,7 @@ def start_scheduler(interval=600):
                     log.exception("Backup check failed")
             time.sleep(interval)
 
-    threading.Thread(target=loop, daemon=True, name="monthly-billing").start()
+    threading.Thread(target=loop, daemon=True, name="recurring-billing").start()
 
 
 # --------------------------------------------------------------------------
@@ -3493,6 +3823,41 @@ TEXT_SETTINGS = ["business_name", "business_address", "business_email", "busines
                  "default_due_days", "tax_name", "tax_rate", "currency", "default_notes", "default_terms",
                  "creator_label", "etransfer_email", "etransfer_discount", "card_cost", "etransfer_emails", "etransfer_instructions", "email_subject", "email_body",
                  "smtp_host", "smtp_port", "smtp_security", "smtp_user", "smtp_from"]
+@app.post("/settings/card-cost")
+@login_required("admin")
+def add_card_cost():
+    """Put Settings' Card cost on the recurring billings and drafts that don't have it. Invoices already sent never change."""
+    cfg, who = settings(), current_user()["name"]
+    percent, extra = cfg["card_cost"], cfg["etransfer_discount"]
+    if percent in ("0", "") or cfg["helcim_fee"] == "1":
+        flash("Card cost: set it first, with Helcim's convenience fee off.", "error")
+        return redirect(url_for("settings_page") + "#payments")
+    plans, drafts = without_card_cost()
+    with db() as con:
+        for r in plans:
+            con.execute("UPDATE recurring SET card_cost=?, etransfer_discount=?, updated_at=? WHERE id=?", (percent, extra, now_iso(), r["id"]))
+        for inv in drafts:
+            items, amounts = with_card_cost(inv, percent)
+            t = invoice_totals(items, dict(dict(inv), **amounts))
+            con.execute("""UPDATE invoices SET card_cost=?, etransfer_discount=?, discount_base_cents=?, discount_cents=?, ship_base_cents=?, ship_cents=?,
+                           subtotal_cents=?, tax_cents=?, total_cents=?, updated_at=? WHERE id=? AND status=?""",
+                        (percent, extra, amounts["discount_base_cents"], t["discount"], amounts["ship_base_cents"], amounts["ship_cents"],
+                         t["subtotal"], t["tax"], t["total"], now_iso(), inv["id"], L.DRAFT))
+            con.execute("DELETE FROM items WHERE invoice_id=?", (inv["id"],))
+            _insert_items(con, "items", "invoice_id", inv["id"], items, with_amount=True)
+            add_event(inv["id"], f"{percent}% card cost added by {who} (total {money(inv['total_cents'])} → {money(t['total'])})", con)
+    flash(f"The {percent}% card cost was added to " + both_words(len(plans), len(drafts)) + ".", "ok")
+    return redirect(url_for("settings_page") + "#payments")
+
+
+def both_words(plans, drafts):
+    parts = [f"{plans} recurring billing{'s' if plans != 1 else ''}"] * bool(plans) + [f"{drafts} draft{'s' if drafts != 1 else ''}"] * bool(drafts)
+    return " and ".join(parts) or "nothing"
+
+
+app.jinja_env.globals.update(without_card_cost=without_card_cost, both_words=both_words)
+
+
 BOOL_SETTINGS = ["show_artist", "etransfer_enabled", "helcim_enabled", "helcim_fee"]
 
 
@@ -3619,7 +3984,7 @@ def settings_test_email():
         return redirect(url_for("settings_page") + "#email")
     try:
         send_email(to, f"Test email from {settings()['business_name']} invoices",
-                   "Email sending works. Invoices and monthly billing emails will be sent from this address.",
+                   "Email sending works. Invoices and recurring billing emails will be sent from this address.",
                    reply_to=settings()["business_email"] or None)
     except Exception as e:  # noqa: BLE001
         log.exception("Test email failed")

@@ -1,15 +1,17 @@
 {% extends "base.html" %}
-{% block title %}{{ 'New monthly billing' if is_new else 'Edit monthly billing' }}{% endblock %}
+{% from "_preview.html" import preview_dialog %}
+{% block title %}{{ 'New recurring billing' if is_new else 'Edit recurring billing' }}{% endblock %}
 {% block content %}
-<h1>{{ 'New monthly billing' if is_new else 'Edit monthly billing' }}</h1>
+<h1>{{ 'New recurring billing' if is_new else 'Edit recurring billing' }}</h1>
 <form method="post" id="invoice-form" class="invoice-form" autocomplete="off" data-guard>
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <div class="grid2">
+    <div>
     <section class="card">
       <h2>Client</h2>
       {% if clients %}
       <label>Client
-        <select name="client_id" required>
+        <select name="client_id" id="client_id" required>
           <option value="">Choose a client…</option>
           {% for c in clients %}<option value="{{ c.id }}" {% if plan.client_id == c.id %}selected{% endif %}>{{ c.name }}{% if not c.email %} (no email){% endif %}</option>{% endfor %}
         </select>
@@ -17,17 +19,10 @@
       {% else %}
       <p>Add the client first on the <a href="{{ url_for('clients_page') }}">Clients</a> page.</p>
       {% endif %}
-      <p class="small muted">Invoices are emailed to the client's email on the client list. <a href="{{ url_for('clients_page') }}" target="_blank" rel="noopener">Add a client</a></p>
+      <p class="small muted">Invoices are emailed to the client's email on the client list. <a href="{{ url_for('clients_page') }}" target="_blank" rel="noopener">Add a client<span class="sr-only"> (opens in a new tab)</span></a></p>
     </section>
     <section class="card">
-      <h2>Schedule</h2>
-      <div class="grid2 tight">
-        <label>First billing date
-          <input type="date" name="start_date" value="{{ plan.start_date }}" id="start_date" required {% if locked_start %}disabled{% endif %}></label>
-        <label>Stop after <span class="muted small">(optional)</span>
-          <input type="date" name="stop_after" value="{{ plan.stop_after or '' }}"></label>
-      </div>
-      <p class="small" id="schedule-hint">{% if locked_start %}Billing started, so the period day is fixed. To change it, stop this one and set up a new one.{% endif %}</p>
+      <h2>Tax, card cost and e-Transfer</h2>
       <div class="grid2 tight">
         <label>Tax name <input name="tax_name" value="{{ plan.tax_name or '' }}" id="tax_name"></label>
         <label>Tax rate % <input name="tax_rate" value="{{ plan.tax_rate }}" inputmode="decimal" id="tax_rate"></label>
@@ -38,6 +33,36 @@
       </div>
       {% set etransfer_current = plan.etransfer_email %}
       {% include "_etransfer_select.html" %}
+    </section>
+    </div>
+    <section class="card">
+      <h2>Schedule</h2>
+      <label>How often
+        <select name="repeat" id="repeat" data-periods="{{ url_for('plan_periods') }}" {% if locked_start %}disabled{% endif %}>
+          {% for key, r in REPEATS.items() %}<option value="{{ key }}" {% if (plan.repeat or '1m') == key %}selected{% endif %}>{{ r[2] }}</option>{% endfor %}
+        </select></label>
+      <div class="grid2 tight">
+        <label>First billing date
+          <input type="date" name="start_date" value="{{ plan.start_date }}" id="start_date" required {% if locked_start %}disabled{% endif %}></label>
+        <label>Stop after <span class="muted small">(optional)</span>
+          <input type="date" name="stop_after" id="stop_after" value="{{ plan.stop_after or '' }}"></label>
+      </div>
+      <p class="small" id="schedule-hint" aria-live="polite">{% if locked_start %}Billing started, so how often and the first date are fixed. To change them, stop this one and set up a new one.{% endif %}</p>
+      {% if not locked_start %}
+      <fieldset class="past" id="past" tabindex="-1" disabled hidden>
+        <legend id="past-legend">Billing periods that went by</legend>
+        <label class="check"><input type="radio" name="past" value="draft" {% if plan.past in ('draft', None) or (plan.past == 'email' and not smtp) %}checked{% endif %}> <span>Make <span class="past-n"></span> drafts, so you can check and send them</span></label>
+        <label class="check"><input type="radio" name="past" value="email" {% if plan.past == 'email' and smtp %}checked{% endif %} {% if not smtp %}disabled{% endif %}> <span>Make <span class="past-n"></span> invoices and email each one now{% if not smtp %} <span class="muted">(email sending isn't set up)</span>{% endif %}</span></label>
+        <label class="check"><input type="radio" name="past" value="sent" {% if plan.past == 'sent' %}checked{% endif %}> <span>Make <span class="past-n"></span> invoices and mark them sent, without emailing</span></label>
+        <label class="check"><input type="radio" name="past" value="skip" {% if plan.past == 'skip' %}checked{% endif %}> <span>Skip them<span id="past-skip"></span></span></label>
+        <div id="past-more">
+          <label>Invoice dates
+            <select name="past_dates" id="past_dates"><option value="period" {% if plan.past_dates != 'today' %}selected{% endif %}>First day of each billing period</option><option value="today" {% if plan.past_dates == 'today' %}selected{% endif %}>Today</option></select></label>
+          <p class="small" id="past-sum"></p>
+          <details class="plain-more"><summary><span>Show the <span class="past-n"></span> billing periods</span></summary><ol class="past-list small" id="past-list"></ol></details>
+        </div>
+      </fieldset>
+      {% endif %}
     </section>
   </div>
 
@@ -56,9 +81,13 @@
     </section>
   </div>
   <div class="actions">
-    <button class="btn">{{ 'Start monthly billing' if is_new else 'Save changes' }}</button>
+    <button class="btn">{{ 'Start recurring billing' if is_new else 'Save changes' }}</button>
+    <button type="button" class="btn ghost" data-preview="{{ url_for('plan_preview') if is_new else url_for('plan_preview', rid=plan.id) }}" data-preview-form="invoice-form" hidden>Preview the {{ 'first' if is_new else 'next' }} invoice</button>
     <a class="btn ghost" href="{{ url_for('plans_page') if is_new else url_for('plan_view', rid=plan.id) }}">Cancel</a>
   </div>
 </form>
 {% endblock %}
-{% block scripts %}<script>initInvoiceForm(); initScheduleHint({{ 'true' if locked_start else 'false' }});</script>{% endblock %}
+{% block dialogs %}
+{% call preview_dialog('The ' ~ ('first' if is_new else 'next') ~ ' invoice. Nothing is saved or sent yet.', 'Keep editing') %}<button class="btn" form="invoice-form">{{ 'Start recurring billing' if is_new else 'Save changes' }}</button>{% endcall %}
+{% endblock %}
+{% block scripts %}<script>initInvoiceForm(); initPreview(); initSchedule();</script>{% endblock %}

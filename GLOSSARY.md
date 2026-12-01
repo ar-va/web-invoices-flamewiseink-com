@@ -13,16 +13,20 @@ The person or business an Invoice is addressed to; saved Clients form one Client
 _Avoid_: Customer, account
 
 **Saved item**:
-A prepared Line item (name, description, quantity, price, tax) that anyone can add to an Invoice or Monthly billing.
+A prepared Line item (name, description, quantity, price, tax) that anyone can add to an Invoice or Recurring billing.
 _Avoid_: Product, preset, quick item
 
-**Monthly billing**:
-An agreement to invoice one Client the same Line items every Billing period until it is stopped.
-_Avoid_: Subscription, recurring invoice, plan
+**Recurring billing**:
+An agreement to invoice one Client the same Line items every Billing period (every week, 2 weeks, 4 weeks, month, 3 months or year) until it is stopped.
+_Avoid_: Monthly billing, subscription, recurring invoice, plan
 
 **Billing period**:
-One month of Monthly billing, from its start day to the day before that day next month (e.g. Nov 15 – Dec 14); its Invoice is created, sent and emailed on the first day.
+One repeat of Recurring billing, from its first day to the day before the next one (e.g. every month: Nov 15 – Dec 14, every week: Oct 1 – Oct 7); its Invoice is created, sent and emailed on the first day. When Recurring billing is set up with a first billing date in the past, the Billing periods that already started become drafts, sent Invoices, or are skipped.
 _Avoid_: Cycle, term
+
+**Preview**:
+What the Client gets (the email, their page, the PDF), shown before an Invoice or Recurring billing is saved or sent. Looking never saves or sends anything.
+_Avoid_: Proof, test email
 
 **Line item**:
 One priced entry on an Invoice: description, quantity and unit price.
@@ -49,11 +53,11 @@ An email sent to the Client automatically about an Invoice with a Balance, a set
 _Avoid_: Notification, nudge, dunning, chaser
 
 **Default reminders**:
-The Reminders set in Settings (off until an Admin turns them on). Every Invoice follows them, including Monthly billing Invoices, unless it has its own.
+The Reminders set in Settings (off until an Admin turns them on). Every Invoice follows them, including Recurring billing Invoices, unless it has its own.
 _Avoid_: Reminder template, schedule
 
 **Card cost**:
-What card payments cost the studio, as a percentage included in every Line item's unit price. Fixed when the Invoice or Monthly billing is made. Clients see the price with it, not a separate line, and pay without it by e-Transfer. Shipping and lines at $0 or less (deposits, credits) don't include it.
+What card payments cost the studio, as a percentage included in every amount typed on an Invoice: prices, shipping, the discount and lines below $0. Fixed when the Invoice or Recurring billing is made. Clients see the amounts with it, not a separate line, and pay without it by e-Transfer: e-Transfer is the typed amounts + tax, card is that plus the percentage. A deposit already paid is a Payment, not a line below $0.
 _Avoid_: Markup, price increase, surcharge, card fee
 
 **e-Transfer discount**:

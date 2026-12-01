@@ -8,7 +8,7 @@
       <label class="check"><input type="radio" name="ship_mode" value="items" {% if inv.ship_mode == 'items' %}checked{% endif %}> A cost for each product <span class="muted small">(quantity × cost, set on each line above)</span></label>
     </fieldset>
     <div class="grid3">
-      <label class="ship-total" {% if inv.ship_mode == 'items' %}hidden{% endif %}>Cost $ <input name="ship_cost" value="{{ inv.ship_cost or '' }}" inputmode="decimal" placeholder="0.00" id="ship_cost"></label>
+      <label class="ship-total" {% if inv.ship_mode == 'items' %}hidden{% endif %}>Cost $ <input name="ship_cost" value="{{ inv.ship_cost or '' }}" inputmode="decimal" placeholder="0.00" id="ship_cost"><span class="hint sees" id="ship-sees" hidden></span></label>
       <label>Method <input name="ship_method" value="{{ inv.ship_method or '' }}" maxlength="80" list="ship-methods" placeholder="e.g. Canada Post Expedited"></label>
       <label>Tracking number <span class="muted">(optional)</span> <input name="ship_tracking" value="{{ inv.ship_tracking or '' }}" maxlength="100" autocomplete="off"></label>
     </div>

@@ -2,7 +2,7 @@
 {% block title %}Saved items{% endblock %}
 {% block content %}
 <h1>Saved items</h1>
-<p class="muted">Prepared line items you can add to any invoice or monthly billing in one click. You can still type custom lines on every invoice.{% if s.card_cost not in ('0', '') %} Enter your usual prices: new invoices include the {{ s.card_cost }}% card cost.{% endif %}</p>
+<p class="muted">Prepared line items you can add to any invoice or recurring billing in one click. You can still type custom lines on every invoice.{% if s.card_cost not in ('0', '') %} Enter your usual prices: new invoices include the {{ s.card_cost }}% card cost.{% endif %}</p>
 <div>
   <section class="card">
     {% if catalog %}
@@ -20,7 +20,7 @@
           <td data-label="Shipping"><input name="ship" form="{{ fid }}" value="{{ c.ship_cents|plain_money if c.ship_cents else '' }}" inputmode="decimal" placeholder="0.00" aria-label="Shipping for each {{ c.name }}"></td>
           <td data-label="Tax" class="c"><input type="checkbox" name="taxable" form="{{ fid }}" aria-label="Charge tax on {{ c.name }}" {% if c.taxable %}checked{% endif %}></td>
           <td class="nowrap plain"><button class="btn small ghost" form="{{ fid }}">Save<span class="sr-only"> {{ c.name }}</span></button>
-            <button class="link small danger" form="{{ fid }}" name="delete" value="1" onclick="return confirm('Remove {{ c.name }}?')">Remove<span class="sr-only"> {{ c.name }}</span></button></td>
+            <button class="link small danger" form="{{ fid }}" name="delete" value="1" onclick='return confirm({{ ("Remove " ~ c.name ~ "?")|tojson }})'>Remove<span class="sr-only"> {{ c.name }}</span></button></td>
         </tr>
       {% endfor %}
       </tbody>

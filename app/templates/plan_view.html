@@ -1,17 +1,18 @@
 {% extends "base.html" %}
-{% block title %}Monthly billing – {{ r.client_name }}{% endblock %}
+{% from "_preview.html" import preview_dialog %}
+{% block title %}Recurring billing – {{ r.client_name }}{% endblock %}
 {% block content %}
 <div class="view-head">
   <div>
-    <a class="muted small" href="{{ url_for('plans_page') }}">← Monthly billing</a>
+    <a class="muted small" href="{{ url_for('plans_page') }}">← Recurring billing</a>
     <h1>{{ r.client_name }} <span class="badge {{ 'paid' if r.status == 'active' else ('partial' if r.status == 'paused' else 'void') }}">{{ r.status|status_label }}</span></h1>
-    <div class="muted">{{ plan_total(r)|money }} per month · {{ schedule_label(r.anchor_day) }} · set up by {{ r.owner_name }}</div>
+    <div class="muted">{{ plan_total(r)|money }} each time · {{ plan_schedule(r) }} · set up by {{ r.owner_name }}</div>
   </div>
   <div class="btn-row">
     {% if r.status != 'ended' %}<a class="btn ghost" href="{{ url_for('plan_edit', rid=r.id) }}">Edit</a>{% endif %}
     {% for action, label, show in [('pause', 'Pause', r.status == 'active'), ('resume', 'Resume', r.status == 'paused'), ('stop', 'Stop billing', r.status != 'ended')] %}
       {% if show %}
-      <form method="post" action="{{ url_for('plan_status', rid=r.id) }}" class="inline" {% if action == 'stop' %}onsubmit="return confirm('Stop monthly billing for {{ r.client_name }}? No more invoices will be created.')"{% endif %}>
+      <form method="post" action="{{ url_for('plan_status', rid=r.id) }}" class="inline" {% if action == 'stop' %}onsubmit='return confirm({{ ("Stop recurring billing for " ~ r.client_name ~ "? No more invoices will be created.")|tojson }})'{% endif %}>
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="{{ action }}">
         <button class="btn ghost {% if action == 'stop' %}danger{% endif %}">{{ label }}</button>
       </form>
@@ -22,6 +23,21 @@
 
 <div class="view-grid">
   <div class="side">
+    {% if sending %}
+    <div class="card next"><h2>Emailing {{ sending }} invoice{{ 's' if sending != 1 }}</h2><p class="small">Each one is marked sent as its email goes out. One that can't be emailed stays a draft.</p>
+      <a class="btn ghost full" href="{{ url_for('plan_view', rid=r.id) }}">Refresh</a></div>
+    {% elif drafts %}
+    <div class="card next">
+      <h2>Next: check and send {{ drafts|length }} draft{{ 's' if drafts|length != 1 }}</h2>
+      <p class="small">{{ drafts|sum(attribute='total_cents')|money }} in total. Nothing was emailed yet. Preview them in the list, then email them together or open one to send or change it.</p>
+      {% set with_email = drafts|selectattr('client_email')|list|length %}
+      {% if smtp and with_email %}
+      <form method="post" action="{{ url_for('plan_email_drafts', rid=r.id) }}" onsubmit='return confirm({{ ("Email " ~ with_email ~ " invoice" ~ ("s" if with_email != 1 else "") ~ " to " ~ r.client_name ~ " now? The client gets one email for each.")|tojson }})'>
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="btn full" data-busy="Sending…">Email {{ 'all ' ~ with_email if with_email > 1 else 'it' }}</button>
+      </form>
+      {% else %}<p class="small muted">{{ "The client has no email on the client list." if smtp else "Email sending isn't set up." }} Open each one to share its link.</p>{% endif %}
+    </div>
+    {% endif %}
     <div class="card">
       <h2>Schedule</h2>
       <ul class="plain small">
@@ -37,9 +53,10 @@
       <ul class="plain small">
         {% for it in items %}<li>{{ it.description }} · {{ it.qty|qty }} × {{ it.unit_cents|money }}{% if not it.taxable %} <span class="muted">(no {{ r.tax_name or 'tax' }})</span>{% endif %}</li>{% endfor %}
         {% if r.discount_cents %}<li>Discount −{{ r.discount_cents|money }}</li>{% endif %}
-        {% if r.card_cost and r.card_cost != '0' %}<li class="muted">Prices include the {{ r.card_cost }}% card cost. Clients who pay by e-Transfer pay without it</li>{% endif %}
+        {% if r.card_cost and r.card_cost != '0' %}<li class="muted">Prices include the {{ r.card_cost }}% card cost</li>{% endif %}
         {% if r.etransfer_discount and r.etransfer_discount != '0' %}<li class="muted">{{ r.etransfer_discount }}% extra off by e-Transfer</li>{% endif %}
-        <li><strong>Total {{ plan_total(r)|money }}</strong> <span class="muted">incl. {{ r.tax_name or 'tax' }} {{ r.tax_rate|qty }}%</span></li>
+        {% if r.card_cost and r.card_cost != '0' %}<li>By e-Transfer <strong>{{ plan_total(r, false)|money }}</strong></li><li>By card <strong>{{ plan_total(r)|money }}</strong> <span class="muted">both incl. {{ r.tax_name or 'tax' }} {{ r.tax_rate|qty }}%</span></li>
+        {% else %}<li><strong>Total {{ plan_total(r)|money }}</strong> <span class="muted">incl. {{ r.tax_name or 'tax' }} {{ r.tax_rate|qty }}%</span></li>{% endif %}
       </ul>
     </div>
   </div>
@@ -51,8 +68,8 @@
       <tbody>
       {% for i in invoices %}
         {% set st = display_status(i) %}
-        <tr><td><a href="{{ url_for('invoice_view', iid=i.id) }}">{{ i.number }}</a></td>
-            <td data-label="Period">{{ i.period_start|datefmt }}</td><td data-label="Total" class="r">{{ i.total_cents|money }}</td>
+        <tr><td><a href="{{ url_for('invoice_view', iid=i.id) }}">{{ i.number }}</a>{% if i.status == 'draft' %} <button type="button" class="link small" data-preview="{{ url_for('invoice_preview', iid=i.id) }}" data-preview-pdf="{{ url_for('invoice_pdf', iid=i.id) }}" hidden>Preview<span class="sr-only"> {{ i.number }}</span></button>{% endif %}</td>
+            <td data-label="Period">{{ plan_period(r, i) }}</td><td data-label="Total" class="r">{{ i.total_cents|money }}</td>
             <td data-label="Balance" class="r">{{ balance_of(i)|money }}</td><td data-label="Status"><span class="badge {{ st }}">{{ st|status_label }}</span></td></tr>
       {% endfor %}
       </tbody>
@@ -63,3 +80,7 @@
   </section>
 </div>
 {% endblock %}
+{% block dialogs %}
+{% if drafts %}{{ preview_dialog('Nothing is sent until you email it.') }}{% endif %}
+{% endblock %}
+{% block scripts %}<script>initPreview();</script>{% endblock %}

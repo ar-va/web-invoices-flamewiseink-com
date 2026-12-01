@@ -11,10 +11,10 @@
   <label>Phone <input name="phone" value="{{ c.phone or '' }}"></label>
   <fieldset><legend>Address <span class="muted">(optional)</span></legend>{% from "_address_fields.html" import address_fields with context %}{{ address_fields(addr) }}</fieldset>
   <label>Notes <span class="muted small">(only staff see these)</span> <textarea name="notes" rows="3">{{ c.notes or '' }}</textarea></label>
-  <p class="small muted">Changes apply to new invoices and monthly billing. Invoices already created keep the details they were sent with.</p>
+  <p class="small muted">Changes apply to new invoices and recurring billing. Invoices already created keep the details they were sent with.</p>
   <button class="btn">Save client</button>
 </form>
-<form method="post" action="{{ url_for('client_delete', cid=c.id) }}" onsubmit="return confirm('Remove {{ c.name }} from the client list? Their invoices are kept.')">
+<form method="post" action="{{ url_for('client_delete', cid=c.id) }}" onsubmit='return confirm({{ ("Remove " ~ c.name ~ " from the client list? Their invoices are kept.")|tojson }})'>
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <button class="link small danger">Remove from client list</button>
 </form>
