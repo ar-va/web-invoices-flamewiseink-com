@@ -1801,3 +1801,19 @@ assert min(float(x_) for x_ in re.findall(r"font-size: ([\d.]+)rem", css)) >= .7
 h_ = page_of(L5_); assert h_.count("How to pay") == 1 and re.search(r"@media screen \{ main\.client \.doc \.howto \{ display: none; \} \}", css) and 'class="et-notes"' in h_
 assert "-$0.00" not in get("/reports") and "now live" not in get("/settings") and "Ask an Admin" in anon.get("/login").get_data(as_text=True)
 print("STAFF PAGE TESTS PASSED")
+
+# --- motion: short, opacity and transform only, nothing from nothing, no stuck hover, gentle when motion is off ---
+css = open(os.path.join(sd_, "style.css")).read(); js_ = open(os.path.join(sd_, "app.js")).read()
+assert "scale(0)" not in css + js_ and "transition: all" not in css and not re.search(r"ease-in(?!-out)\b", css + js_)
+for l_ in css.split("\n"):
+    assert ":hover" not in l_ or "@media (hover: hover) and (pointer: fine) {" in l_, l_                          # a tap never leaves the hover color on
+assert all(float(x_) <= .3 for x_ in re.findall(r"(?:transition|animation): [^;]*?(\d*\.\d+)s", css))
+assert not re.search(r"transition: [^;}]*\b(width|height|margin|padding|top|left|max-height)\b", css)
+kf_ = re.findall(r"@keyframes [\w-]+ \{(.*)\}", css); assert len(kf_) == 3 and all(set(re.findall(r"([\w-]+):", k_)) <= {"opacity", "transform", "stroke-dashoffset"} for k_ in kf_)
+assert "from { opacity: 0; transform: scale(.9); }" in css and re.search(r":is\(\.btn[^{]*:active \{ transform: scale\(\.97\); \}", css) and "touchstart" in js_
+rm_ = css.split("@media (prefers-reduced-motion: reduce)")[1]; assert "::before, ::after { transition: none !important; animation: none !important" in rm_ and "check-fade" in rm_ and ":active { transform: none; }" in rm_
+assert js_.count("still.matches ? 'none'") == 2 and "!e.detail" in js_                                           # script motion respects it too, and the keyboard stays instant
+cp_ = js_.split("const copied = new WeakMap()")[1].split("announce('Copied')")[0]
+assert "was ? was.label : btn.innerHTML" in cp_ and "clearTimeout(was.timer)" in cp_ and ".btn[data-copy] { min-width: 88px; }" in css   # two quick clicks: the label always comes back
+assert "dataset.leaving) return" in js_
+print("MOTION TESTS PASSED")

@@ -1,4 +1,22 @@
+// Motion. Opacity and transform only, and no movement for people who turn it off. Phones need a touch listener for :active.
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+function move(el, from, ms) {
+  el.animate([{ opacity: 0, transform: still.matches ? 'none' : from }, { opacity: 1, transform: 'none' }],
+    { duration: ms, easing: 'cubic-bezier(.23, 1, .32, 1)' });
+}
+document.addEventListener('touchstart', () => {}, { passive: true });
+// Menus and sections ease in when opened with a pointer, never from the keyboard (a key press has detail 0)
+document.addEventListener('click', e => {
+  const s = e.target.closest('summary'), d = s && s.parentElement;
+  if (!d || !e.detail || d.open) return;
+  requestAnimationFrame(() => {
+    const el = d.open && s.nextElementSibling;
+    if (el) move(el, d.matches('.menu') ? 'scale(.96) translateY(-4px)' : 'translateY(-4px)', d.matches('.menu') ? 150 : 180);
+  });
+});
+
 // Copy buttons: <button data-copy="#inputId">
+const copied = new WeakMap();   // button -> its own label and the timer that puts it back
 document.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-copy]');
   if (!btn) return;
@@ -9,8 +27,15 @@ document.addEventListener('click', async (e) => {
     const t = document.createElement('textarea'); t.value = text; t.readOnly = true; t.className = 'sr-only';
     document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); btn.focus();
   }
-  const old = btn.innerHTML; btn.textContent = btn.closest('.steps') ? 'Copied' : 'Copied ✓';   // in the steps, the width of "Copy" so nothing moves
-  setTimeout(() => (btn.innerHTML = old), 1500);
+  const was = copied.get(btn), label = was ? was.label : btn.innerHTML;
+  const show = html => {
+    if (btn.innerHTML === html) return;
+    btn.innerHTML = html;
+    btn.animate([{ color: 'transparent' }, { color: getComputedStyle(btn).color }], { duration: 140, easing: 'ease' });
+  };
+  if (was) clearTimeout(was.timer);
+  show('Copied');
+  copied.set(btn, { label, timer: setTimeout(() => { copied.delete(btn); show(label); }, 1500) });
   if (!btn.closest('.pay-panel')) Toasts.show('Copied'); else announce('Copied');
 });
 
@@ -440,7 +465,16 @@ const Toasts = (function () {
     host.dataset.at = 'flow';
     main.insertBefore(host, main.firstChild);
   }
+  // it comes from the edge it sits at (in the page: just fades), and fades away towards it
+  const edge = () => (/^b/.test(host.dataset.at) ? 12 : /^t/.test(host.dataset.at) ? -12 : 0);
   function drop(el) {
+    if (el.dataset.leaving) return;
+    el.dataset.leaving = '1'; el.style.pointerEvents = 'none';
+    el.animate([{ opacity: 1 }, { opacity: 0, transform: still.matches ? 'none' : `translateY(${edge() * .6}px)` }],
+      { duration: 150, easing: 'cubic-bezier(.23, 1, .32, 1)', fill: 'forwards' });
+    setTimeout(() => gone(el), 150);
+  }
+  function gone(el) {
     el.remove();
     if (host.childElementCount) { place(); return; }
     host.dataset.at = 'tr'; settled = false;
@@ -462,7 +496,7 @@ const Toasts = (function () {
     x.type = 'button'; x.textContent = '✕'; x.setAttribute('aria-label', 'Dismiss: ' + text);
     el.append(p, x); host.appendChild(el);
     while (host.childElementCount > 3) host.firstElementChild.remove();
-    announce(text); place();
+    announce(text); place(); move(el, `translateY(${edge()}px)`, 250);
     let left = Math.max(6000, 3000 + text.length * 60), started = 0, timer = 0;
     const run = () => { started = Date.now(); timer = setTimeout(() => drop(el), left); };
     const hold = () => { if (timer) { clearTimeout(timer); timer = 0; left = Math.max(2500, left - (Date.now() - started)); } };
