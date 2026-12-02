@@ -1,0 +1,9 @@
+{# Card payments on or off for one invoice or recurring billing. Needs: card_is_on. card_kept: the Card cost it keeps while off (something was paid) #}
+{% if helcim_ready() %}
+<div class="card-switch">
+  <input type="hidden" name="card_form" value="1">
+  <label class="check"><input type="checkbox" name="card_payments" value="1" id="card_payments" data-off="{{ card_kept or '0' }}" {% if card_is_on %}checked{% endif %}> Card payments with Helcim</label>
+  <p class="small muted with-card" {% if not card_is_on %}hidden{% endif %}>The client can pay by card{% if s.helcim_fee == '1' %} or bank{% endif %} online{% if s.etransfer_enabled == '1' %}, or by e-Transfer{% endif %}.</p>
+  <p class="small muted without-card" {% if card_is_on %}hidden{% endif %}>{% if s.etransfer_enabled == '1' %}The client pays by e-Transfer only. {% if card_kept and card_kept != '0' %}The amounts stay as they are, because something was already paid.{% else %}No card cost is added: they pay your price + tax.{% endif %}{% else %}<span class="danger">e-Transfer is off in Settings too, so the client is asked to write to you.</span>{% endif %}</p>
+</div>
+{% endif %}

@@ -14,6 +14,7 @@ Self-hosted invoice generator for the Ugreen NAS. Runs as one small container (~
 - Recurring billing: an invoice per billing period (every week, 2 weeks, 4 weeks, month, 3 months or year), created, marked sent and emailed automatically on the first day. It can start in the past: the billing periods that went by become drafts to check, are emailed, marked sent, or skipped
 - Preview: see the email, the client's page and the PDF before saving or sending
 - Reminders: emailed before, on and after the due date until it's paid. Set the default in Settings, change or remove them on any invoice
+- Card payments with Helcim can be turned on or off for each invoice and each recurring billing (and the default for new ones in Settings)
 - Card cost: the credit card fee as a percentage built into the invoice (default in Settings, changeable per invoice). By e-Transfer clients pay your price + tax, by card that plus the percentage
 - Shipping: one cost for the order or a cost for each product, with method, address and tracking number
 - Receipts emailed when a payment is recorded, and invoices attached to emails as PDFs

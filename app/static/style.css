@@ -179,6 +179,7 @@ details.more > summary::-webkit-details-marker { display: none; }
 details.more > summary::before { content: ""; width: 8px; height: 8px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform .18s var(--ease-out); flex-shrink: 0; }
 details.more[open] > summary::before { transform: rotate(45deg); }
 details.more > summary span { margin-left: auto; font-weight: 400; font-size: .88rem; color: var(--muted); text-align: right; }
+details.more > summary span span { margin: 0; width: auto; }
 details.more > .inner { padding: .4rem 1.4rem 1.2rem; }
 /* Preview (_preview.html): a window over the page, the frame takes what's left */
 dialog.preview { width: min(860px, calc(100vw - 2rem)); height: min(920px, calc(100dvh - 2rem)); max-width: none; max-height: none; margin: auto; padding: 0; overflow: hidden; border: 1.5px solid var(--field); border-radius: var(--radius); background: var(--card); color: var(--ink); }
@@ -202,6 +203,8 @@ dialog.preview::backdrop { background: color-mix(in srgb, var(--ink) 55%, transp
 .pv-status.bad { color: var(--warn); }
 .pv-status p { margin: 0 0 .4rem; font-weight: 600; } .pv-status ul { margin: 0; padding-left: 1.2rem; }
 .pv-foot { display: flex; gap: .7rem; justify-content: flex-end; flex-wrap: wrap; padding: .9rem 1.4rem; border-top: 1px solid var(--line); }
+
+.card-switch { margin: .3rem 0 .6rem; } .card-switch label.check { margin: 0; } .card-switch p { margin: 0 0 .3rem; }
 
 /* Recurring billing form: billing periods that went by */
 fieldset.past { border: 1px solid var(--line); border-radius: 10px; padding: .4rem 1rem .6rem; margin: 0 0 1rem; }

@@ -113,7 +113,9 @@ function initInvoiceForm() {
   function recalc() {
     let sub = 0, taxable = 0, baseSub = 0, baseTaxable = 0, below = false;      // with the Card cost, and as typed
     // the same sum as raised() in app.py: whole numbers, so halves round the same way
-    const incEl = document.getElementById('card_cost'), inc = Math.max(0, Math.round(num(incEl && incEl.value) * 100));
+    const incEl = document.getElementById('card_cost'), cardOn = document.getElementById('card_payments');
+    const inc = Math.max(0, Math.round(num(cardOn && !cardOn.checked ? cardOn.dataset.off : incEl && incEl.value) * 100));
+    if (cardOn) document.querySelectorAll('.with-card, .without-card').forEach(el => { el.hidden = cardOn.checked !== el.classList.contains('with-card'); });
     const raise = cents => Math.sign(cents) * Math.round(Math.abs(cents) * (10000 + inc) / 10000);
     const see = (el, base) => { if (el) { el.hidden = raise(base) === base; el.textContent = 'Client sees ' + fmtMoney(raise(base)); } };
     tbody.querySelectorAll('.item-row').forEach(tr => {
@@ -175,7 +177,7 @@ function initInvoiceForm() {
     if (o && o.dataset.desc !== undefined) addRow({ desc: o.dataset.desc, qty: o.dataset.qty, price: o.dataset.price, taxable: o.dataset.taxable, ship: o.dataset.ship });
     saved.value = '';
   });
-  ['discount', 'tax_rate', 'tax_name', 'card_cost'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', recalc); });
+  ['discount', 'tax_rate', 'tax_name', 'card_cost', 'card_payments'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', recalc); });
   document.querySelectorAll('input[name=ship_mode]').forEach(el => el.addEventListener('input', recalc));
   ['ship', 'ship_cost', 'ship_taxable'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', recalc); });
 

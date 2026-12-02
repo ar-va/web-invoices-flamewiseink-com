@@ -127,6 +127,7 @@ DEFAULTS = {
         "Put invoice number {number} in the message so we can match your payment."
     ),
     "helcim_enabled": "1",
+    "helcim_default": "1",           # Card payments on new invoices and recurring billing
     "helcim_fee": "0",
     "email_subject": "Invoice {number} from {business}",
     "email_body": (
@@ -323,6 +324,8 @@ def bootstrap():
                              ("items", "base_cents", "INTEGER"),          # the price before the Card cost; NULL: the same
                              ("items", "ship_base_cents", "INTEGER"), ("invoices", "ship_base_cents", "INTEGER"),          # likewise
                              ("invoices", "discount_base_cents", "INTEGER"),
+                             ("invoices", "card_payments", "INTEGER"), ("recurring", "card_payments", "INTEGER"),          # 0: off for this one; NULL: on
+                             ("invoices", "card_cost_was", "TEXT"),          # the Card cost it had when Card payments were turned off
                              ("payments", "discount_cents", "INTEGER NOT NULL DEFAULT 0"), ("payments", "receipt", "TEXT"),
                              ("payments", "discount_tax_cents", "INTEGER NOT NULL DEFAULT 0"),          # the tax inside the discount
                              ("refunds", "discount_back_tax_cents", "INTEGER NOT NULL DEFAULT 0")):
@@ -1155,10 +1158,12 @@ def parse_invoice_form(form, keep_increase="0", old=None):
         errors.append(f"Discount: {e}")
         data["discount_base_cents"] = 0
 
+    data["card_payments"] = read_card_payments(form, old)
     data["card_cost"] = form.get("card_cost", keep_increase or "0").strip() or "0"
     try:
-        data["card_cost"] = check_percent(data["card_cost"], "Card cost")
-        percent = data["card_cost"]
+        if not data["card_payments"]:               # none, unless amounts stayed when it was turned off (something was paid)
+            data["card_cost"] = (old["card_cost"] or "0") if old and not card_on(old) else "0"
+        data["card_cost"] = percent = check_percent(data["card_cost"], "Card cost")
     except ValueError as e:
         errors.append(str(e))
         percent = "0"
@@ -1176,6 +1181,18 @@ def parse_invoice_form(form, keep_increase="0", old=None):
     except ValueError as e:
         errors.append(str(e))
     return data, items, errors + rem_errors + ship_errors
+
+
+def read_card_payments(form, old=None):
+    """Card payments on an invoice or recurring billing form: 1 or 0. A form without it keeps what old has; a new one follows Settings."""
+    if form.get("card_form"):
+        return 1 if form.get("card_payments") == "1" else 0
+    return int(card_on(old)) if old else int(settings()["helcim_default"])
+
+
+def card_on(row):
+    """Card payments aren't turned off for this invoice or recurring billing."""
+    return row["card_payments"] != 0
 
 
 def check_percent(text, name):
@@ -1368,7 +1385,7 @@ def invoice_new():
         "due_date": (day + timedelta(days=int(s["default_due_days"] or 0))).isoformat(),
         "tax_name": s["tax_name"], "tax_rate": s["tax_rate"], "notes": s["default_notes"], "terms": s["default_terms"],
         "etransfer_email": s["etransfer_email"], "etransfer_discount": s["etransfer_discount"],
-        "card_cost": s["card_cost"], "number": "", "discount": "",
+        "card_cost": s["card_cost"], "card_payments": int(s["helcim_default"]), "number": "", "discount": "",
     }
     items = [{"description": "", "qty": "1", "price": "", "taxable": True}]
     return render_template("invoice_form.html", **_form_context(inv, items, True))
@@ -1473,9 +1490,9 @@ def _insert_invoice(con, data, items, owner_id, status, created_event, recurring
 def _save_shipping(con, iid, data):
     s_ = shipping_of(data)
     con.execute("UPDATE invoices SET " + ",".join(f"{k}=?" for k in SHIP_FIELDS) + ", etransfer_discount=?, card_cost=?, client_address_parts=?, "
-                "discount_base_cents=? WHERE id=?",
+                "discount_base_cents=?, card_payments=? WHERE id=?",
                 [s_[k] for k in SHIP_FIELDS] + [data.get("etransfer_discount"), data.get("card_cost"), data.get("client_address_parts"),
-                                                data.get("discount_base_cents"), iid])
+                                                data.get("discount_base_cents"), data.get("card_payments"), iid])
 
 
 def _insert_items(con, table, key, owner_id, items, with_amount):
@@ -1507,11 +1524,78 @@ def with_card_cost(inv, percent):
                    "ship_cents": sum(line_shipping(it) for it in items) if per_item else raised(ship, percent)}
 
 
+def reprice(con, inv, percent, extra):
+    """Put this Card cost (and extra e-Transfer discount) on a saved invoice, in the caller's transaction. Its new total."""
+    items, amounts = with_card_cost(inv, percent)
+    t = invoice_totals(items, dict(dict(inv), **amounts))
+    con.execute("""UPDATE invoices SET card_cost=?, etransfer_discount=?, discount_base_cents=?, discount_cents=?, ship_base_cents=?, ship_cents=?,
+                   subtotal_cents=?, tax_cents=?, total_cents=?, updated_at=? WHERE id=?""",
+                (percent, extra, amounts["discount_base_cents"], t["discount"], amounts["ship_base_cents"], amounts["ship_cents"],
+                 t["subtotal"], t["tax"], t["total"], now_iso(), inv["id"]))
+    con.execute("DELETE FROM items WHERE invoice_id=?", (inv["id"],))
+    _insert_items(con, "items", "invoice_id", inv["id"], items, with_amount=True)
+    return t["total"]
+
+
+def card_switch(inv):
+    """What turning Card payments on or off does to an invoice: (the Card cost it will have, whether its amounts change).
+
+    Off: no Card cost, so the total is what an e-Transfer costs. On: the one it had, or Settings'. Once money moved, amounts stay.
+    """
+    i, s = L.Invoice.from_row(inv), settings()
+    now, then = inv["card_cost"] or "0", "0"
+    if not card_on(inv):
+        then = inv["card_cost_was"] if inv["card_cost_was"] is not None else s["card_cost"] or "0"
+        if s["helcim_fee"] == "1":                  # clients would pay both
+            then = "0"
+    moved = i.paid_cents or i.credited_cents or i.refunded_cents or inv["credit_cents"] or bank_pending(inv["id"])
+    return (now, False) if moved else (then, then != now)
+
+
+def card_choice(inv):
+    """For the invoice page: what its Card payments switch would do, or None when there's nothing to switch."""
+    if not helcim_ready() or inv["status"] == L.VOID or L.balance(L.Invoice.from_row(inv)) <= 0 or L.EDIT not in allowed(inv):
+        return None
+    percent, changes = card_switch(inv)
+    total = inv["total_cents"]
+    if changes:
+        items, amounts = with_card_cost(inv, percent)
+        total = invoice_totals(items, dict(dict(inv), **amounts))["total"]
+    return {"on": card_on(inv), "total": total, "changes": total != inv["total_cents"]}
+
+
+@app.post("/invoices/<int:iid>/card")
+@login_required()
+def invoice_card(iid):
+    """Turn Card payments on or off for one invoice. What an e-Transfer costs never changes."""
+    inv = get_invoice(iid)
+    try:
+        L.require(state(inv), actor(), L.EDIT)
+    except L.LifecycleError as e:
+        return refuse(iid, e)
+    on = request.form.get("on") == "1"
+    with db() as con:
+        con.execute("UPDATE invoices SET updated_at=? WHERE id=?", (now_iso(), iid))      # takes the lock: no payment in between
+        inv = get_invoice(iid)
+        if on == card_on(inv):
+            return redirect(url_for("invoice_view", iid=iid))
+        percent, changes = card_switch(inv)
+        what = f"Card payments turned {'on' if on else 'off'} by {current_user()['name']}"
+        con.execute("UPDATE invoices SET card_payments=?, card_cost_was=? WHERE id=?", (int(on), None if on else inv["card_cost"], iid))
+        if changes:
+            total = reprice(con, inv, percent, inv["etransfer_discount"])
+            what += f" (total {money(inv['total_cents'])} → {money(total)})"
+            set_status(con, inv, L.after_edit(state(inv), total))
+        add_event(iid, what, con)
+    flash(f"Card payments are {'on' if on else 'off'} for this invoice." + (f" The total is now {money(total)}." if changes else ""), "ok")
+    return redirect(url_for("invoice_view", iid=iid))
+
+
 def without_card_cost():
     """(recurring billings, drafts) that don't have the Card cost yet: their clients pay the typed price by card too."""
     return (q("""SELECT r.*, c.name AS client_name FROM recurring r JOIN clients c ON c.id=r.client_id
-                 WHERE r.status!='ended' AND COALESCE(r.card_cost,'0')='0' ORDER BY c.name COLLATE NOCASE"""),
-            q("SELECT * FROM invoices WHERE status=? AND paid_cents=0 AND total_cents>0 AND COALESCE(card_cost,'0')='0' ORDER BY id", (L.DRAFT,)))
+                 WHERE r.status!='ended' AND COALESCE(r.card_cost,'0')='0' AND COALESCE(r.card_payments,1)=1 ORDER BY c.name COLLATE NOCASE"""),
+            q("SELECT * FROM invoices WHERE status=? AND paid_cents=0 AND total_cents>0 AND COALESCE(card_cost,'0')='0' AND COALESCE(card_payments,1)=1 ORDER BY id", (L.DRAFT,)))
 
 
 def save_invoice(iid, data, items, old=None, new_status=L.DRAFT):
@@ -1545,6 +1629,10 @@ def save_invoice(iid, data, items, old=None, new_status=L.DRAFT):
             if old["reminders"] != data.get("reminders"):
                 own = R.load(data.get("reminders"))
                 add_event(iid, "Reminders changed to " + ("the default" if own is None else R.describe(own)), con)
+            if card_on(old) and data.get("card_payments") == 0:
+                con.execute("UPDATE invoices SET card_cost_was=? WHERE id=?", (old["card_cost"], iid))
+            if card_on(old) != (data.get("card_payments") != 0):
+                add_event(iid, f"Card payments turned {'off' if card_on(old) else 'on'} by {user['name']}", con)
             set_status(con, old, new_status)
     g.pop("settings", None)
     return iid
@@ -1595,7 +1683,7 @@ def invoice_view(iid):
                            smtp=smtp_ready(), today=today().isoformat(), acts=allowed(inv),
                            share_ids=share_ids, shared_people=shared_people, ad_users=ad_users,
                            mail_subject=mail_subject, mail_text=mail_text, bank_pending=bank_pending(iid),
-                           rem_list=reminder_list(inv), rem_own=inv["reminders"] is not None)
+                           rem_list=reminder_list(inv), rem_own=inv["reminders"] is not None, card=card_choice(inv))
 
 
 def as_sent(iid, to="", kind="invoice"):
@@ -1783,8 +1871,8 @@ def invoice_duplicate(iid):
     day = today()
     data = {k: inv[k] for k in ("client_name", "client_email", "client_phone", "client_address", "tax_name",
                                  "tax_rate", "notes", "terms", "etransfer_email", "reminders", "etransfer_discount",
-                                 "card_cost", "client_address_parts")}
-    if not has_card_cost(inv) and has_card_cost(s):         # made before there was one: the copy follows Settings
+                                 "card_cost", "client_address_parts", "card_payments")}
+    if not has_card_cost(inv) and has_card_cost(s) and card_on(inv):         # made before there was one: the copy follows Settings
         data.update(card_cost=s["card_cost"], etransfer_discount=s["etransfer_discount"])
     data.update(issue_date=day.isoformat(),
                 due_date=(day + timedelta(days=int(s["default_due_days"] or 0))).isoformat(), number="", save_client=False)
@@ -1912,7 +2000,7 @@ def invoice_pdf_bytes(inv):
     how = []
     if pay and s["etransfer_enabled"] == "1":
         how.append(fill_template(s["etransfer_instructions"], inv, True))
-    if pay and helcim_ready():
+    if pay and card_ready(inv):
         how.append(f"Pay {'by card or bank' if s['helcim_fee'] == '1' else 'by credit or debit card'} online: {public_url(inv)}")
     d["sections"] = [("How to pay", "\n".join(how)), ("", inv["notes"]), ("", inv["terms"])]
     return PDF.make(d)
@@ -2426,7 +2514,12 @@ def helcim_ready():
     return bool(helcim_token()) and settings()["helcim_enabled"] == "1"
 
 
-app.jinja_env.globals["helcim_ready"] = helcim_ready
+def card_ready(inv):
+    """The client may pay this invoice online with Helcim."""
+    return helcim_ready() and card_on(inv)
+
+
+app.jinja_env.globals.update(helcim_ready=helcim_ready, card_ready=card_ready, card_on=card_on)
 
 
 # Chat apps and mail scanners fetch a link to preview or check it. "(?<!cu)bot": CUBOT is a phone brand.
@@ -2534,8 +2627,8 @@ def helcim_headers():
 @app.post("/i/<token>/helcim/start")
 def helcim_start(token):
     inv = public_invoice_or_404(token)
-    if not helcim_ready():
-        return jsonify(error="Card payments are not available."), 404
+    if not card_ready(inv):
+        return jsonify(error="Card payments are not available for this invoice. Please use e-Transfer."), 404
     if bank_pending(inv["id"]):
         return jsonify(error="A bank payment for this invoice is already on its way. There's no need to pay again."), 400
     if not L.client_can_pay_online(state(inv)):
@@ -3198,8 +3291,11 @@ def _parse_plan_form(form, keep=None):
     except ValueError as e:
         errors.append(f"Discount: {e}")
         data["discount_cents"] = 0
+    data["card_payments"] = read_card_payments(form, keep)
     for key, name in (("card_cost", "Card cost"), ("etransfer_discount", "e-Transfer discount")):
         data[key] = form.get(key, (keep or settings())[key] or "").strip() or "0"
+        if key == "card_cost" and not data["card_payments"]:
+            data[key] = "0"
         try:
             data[key] = check_percent(data[key], name)
         except ValueError as e:
@@ -3271,7 +3367,7 @@ def plan_new():
             "stop_after": "", "repeat": "1m", "past": "draft", "past_dates": "period",
             "tax_name": s["tax_name"], "tax_rate": s["tax_rate"], "discount": "",
             "notes": s["default_notes"], "terms": s["default_terms"], "etransfer_email": s["etransfer_email"],
-            "card_cost": s["card_cost"], "etransfer_discount": s["etransfer_discount"]}
+            "card_cost": s["card_cost"], "etransfer_discount": s["etransfer_discount"], "card_payments": int(s["helcim_default"])}
     return render_template("plan_form.html", **_plan_form_context(
         plan, [{"description": "", "qty": "1", "price": "", "taxable": True}], True))
 
@@ -3283,12 +3379,12 @@ def _insert_plan(con, data, items):
     rid = con.execute(
         """INSERT INTO recurring(client_id,start_date,anchor_day,next_period_start,stop_after,status,tax_name,
            tax_rate,discount_cents,notes,terms,etransfer_email,created_by,created_at,updated_at,
-           card_cost,etransfer_discount,repeat)
-           VALUES(?,?,?,?,?,'active',?,?,?,?,?,?,?,?,?,?,?,?)""",
+           card_cost,etransfer_discount,repeat,card_payments)
+           VALUES(?,?,?,?,?,'active',?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (data["client_id"], data["start"].isoformat(), data["start"].day, first.isoformat(),
          data["stop"].isoformat() if data["stop"] else None, data["tax_name"], data["tax_rate"],
          data["discount_cents"], data["notes"], data["terms"], data["etransfer_email"] or None,
-         current_user()["id"], ts, ts, data["card_cost"], data["etransfer_discount"], data["repeat"])).lastrowid
+         current_user()["id"], ts, ts, data["card_cost"], data["etransfer_discount"], data["repeat"], data["card_payments"])).lastrowid
     _insert_items(con, "recurring_items", "recurring_id", rid, items, with_amount=False)
     return rid, _bill_past(con, rid, data)
 
@@ -3455,11 +3551,11 @@ def plan_edit(rid):
         with db() as con:
             con.execute("""UPDATE recurring SET client_id=?,start_date=?,anchor_day=?,next_period_start=?,stop_after=?,
                            tax_name=?,tax_rate=?,discount_cents=?,notes=?,terms=?,etransfer_email=?,updated_at=?,
-                           card_cost=?,etransfer_discount=?,repeat=? WHERE id=?""",
+                           card_cost=?,etransfer_discount=?,repeat=?,card_payments=? WHERE id=?""",
                         (data["client_id"], data["start"].isoformat(), data["start"].day, nxt,
                          data["stop"].isoformat() if data["stop"] else None, data["tax_name"], data["tax_rate"],
                          data["discount_cents"], data["notes"], data["terms"], data["etransfer_email"] or None,
-                         now_iso(), data["card_cost"], data["etransfer_discount"], data["repeat"], rid))
+                         now_iso(), data["card_cost"], data["etransfer_discount"], data["repeat"], data["card_payments"], rid))
             con.execute("DELETE FROM recurring_items WHERE recurring_id=?", (rid,))
             _insert_items(con, "recurring_items", "recurring_id", rid, items, with_amount=False)
             made = _bill_past(con, rid, data) if data["schedule_new"] else []
@@ -3547,7 +3643,7 @@ def _period_invoice(con, r, start, day, draft=False, emailed=True, issued=None):
             "tax_name": r["tax_name"], "tax_rate": r["tax_rate"], "discount_base_cents": r["discount_cents"],
             "discount_cents": raised(r["discount_cents"], r["card_cost"]),
             "notes": r["notes"], "terms": r["terms"], "etransfer_email": r["etransfer_email"],
-            "etransfer_discount": r["etransfer_discount"], "card_cost": r["card_cost"]}
+            "etransfer_discount": r["etransfer_discount"], "card_cost": r["card_cost"], "card_payments": r["card_payments"]}
     total = compute_totals(items, r["tax_rate"], data["discount_cents"])["total"]
     status = L.DRAFT if draft else L.after_send(L.Invoice(L.DRAFT, total, 0, data["due_date"], r["created_by"]))
     what = "Created as a draft" if draft else ("Created and marked sent" if emailed else "Created and marked sent, not emailed,")
@@ -3837,15 +3933,8 @@ def add_card_cost():
         for r in plans:
             con.execute("UPDATE recurring SET card_cost=?, etransfer_discount=?, updated_at=? WHERE id=?", (percent, extra, now_iso(), r["id"]))
         for inv in drafts:
-            items, amounts = with_card_cost(inv, percent)
-            t = invoice_totals(items, dict(dict(inv), **amounts))
-            con.execute("""UPDATE invoices SET card_cost=?, etransfer_discount=?, discount_base_cents=?, discount_cents=?, ship_base_cents=?, ship_cents=?,
-                           subtotal_cents=?, tax_cents=?, total_cents=?, updated_at=? WHERE id=? AND status=?""",
-                        (percent, extra, amounts["discount_base_cents"], t["discount"], amounts["ship_base_cents"], amounts["ship_cents"],
-                         t["subtotal"], t["tax"], t["total"], now_iso(), inv["id"], L.DRAFT))
-            con.execute("DELETE FROM items WHERE invoice_id=?", (inv["id"],))
-            _insert_items(con, "items", "invoice_id", inv["id"], items, with_amount=True)
-            add_event(inv["id"], f"{percent}% card cost added by {who} (total {money(inv['total_cents'])} → {money(t['total'])})", con)
+            total = reprice(con, inv, percent, extra)
+            add_event(inv["id"], f"{percent}% card cost added by {who} (total {money(inv['total_cents'])} → {money(total)})", con)
     flash(f"The {percent}% card cost was added to " + both_words(len(plans), len(drafts)) + ".", "ok")
     return redirect(url_for("settings_page") + "#payments")
 
@@ -3871,7 +3960,7 @@ app.jinja_env.globals["SETTINGS_SECTIONS"] = SETTINGS_SECTIONS
 def settings_page():
     if request.method == "POST":
         vals = {k: request.form.get(k, "").replace("\r\n", "\n").strip() for k in TEXT_SETTINGS}
-        for k in BOOL_SETTINGS:
+        for k in BOOL_SETTINGS + (["helcim_default"] if request.form.get("helcim_default_form") else []):
             vals[k] = "1" if request.form.get(k) else "0"
         errors = []
         if not re.match(r"^#[0-9a-fA-F]{6}$", vals["accent_color"]):

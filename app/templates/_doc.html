@@ -68,11 +68,11 @@
     {% if offer.discount and inv.status != 'void' and not bank_pending and not etransfer_on_way(inv.id) %}<div class="save"><span>By e-Transfer (save {{ offer.discount|money }}{% if offer.tax %}, {{ inv.tax_name or 'Tax' }} incl.{% endif %})</span><span>{{ offer.due|money }}</span></div>{% endif %}
   </div>
 
-  {% if balance > 0 and not bank_pending and not etransfer_on_way(inv.id) and inv.status != 'void' and (s.etransfer_enabled == '1' or helcim_ready()) %}
+  {% if balance > 0 and not bank_pending and not etransfer_on_way(inv.id) and inv.status != 'void' and (s.etransfer_enabled == '1' or card_ready(inv)) %}
   <section class="howto">
     <div class="label">How to pay</div>
     {% if s.etransfer_enabled == '1' %}<div class="pre">{{ fill_template(s.etransfer_instructions, inv, true) }}</div>{% endif %}
-    {% if helcim_ready() %}<div class="small muted">Pay {{ 'by card or bank' if s.helcim_fee == '1' else 'by credit or debit card' }} online: {{ public_url(inv) }}</div>{% endif %}
+    {% if card_ready(inv) %}<div class="small muted">Pay {{ 'by card or bank' if s.helcim_fee == '1' else 'by credit or debit card' }} online: {{ public_url(inv) }}</div>{% endif %}
   </section>
   {% endif %}
 

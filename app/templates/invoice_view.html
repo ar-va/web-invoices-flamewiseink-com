@@ -16,6 +16,7 @@
     <h1>{{ inv.number }} <span class="badge {{ st }}">{{ st|status_label }}</span>{% if inv.refunded_cents %} <span class="badge void">{{ 'Refunded' if doc_state(inv) == 'refunded' else 'Partly refunded' }}</span>{% endif %}</h1>
     <div class="muted">{% if not sees_all() and inv.created_by != current_user().id %}<span class="badge sent">shared with you</span> · {% endif %}{% if inv.recurring_id %}<a href="{{ url_for('plan_view', rid=inv.recurring_id) }}">Recurring billing</a> · {% endif %}{{ inv.client_name }}{% if balance != inv.total_cents or inv.status == 'void' %} · {{ inv.total_cents|money }}{% endif %}{% if balance > 0 and inv.status != 'void' %} · <strong class="{{ 'danger' if late }}">{{ balance|money }} {{ ('owed, ' ~ due_words(inv)) if due_words(inv) else 'due' }}</strong>{% endif %}</div>
     {% if inv.card_cost and inv.card_cost != '0' %}<div class="small muted">Prices include the {{ inv.card_cost }}% card cost{% if offer.discount %}. By e-Transfer: {{ offer.due|money }}{% endif %}</div>{% endif %}
+    {% if card and not card.on %}<div class="small muted">Card payments are off for this invoice</div>{% endif %}
   </div>
   <div class="btn-row">
     {% if 'edit' in acts %}<a class="btn ghost" href="{{ url_for('invoice_edit', iid=inv.id) }}">Edit</a>{% endif %}
@@ -145,6 +146,16 @@
       </div>
     </div>
 
+    {% if card %}
+    <details class="more" id="card-payments"><summary>Card payments <span>{{ 'On' if card.on else 'Off' }}</span></summary><div class="inner">
+      <p class="small">{% if card.on %}The client can pay online with Helcim.{% if card.changes %} Turned off, they pay by e-Transfer only and the total becomes {{ card.total|money }}.{% endif %}{% else %}Off for this invoice: the client pays by e-Transfer{{ ' only' if s.etransfer_enabled == '1' else ', which is off in Settings too' }}.{% if card.changes %} Turned on, the total becomes {{ card.total|money }}. By e-Transfer it stays {{ offer.due|money }}.{% endif %}{% endif %}</p>
+      <form method="post" action="{{ url_for('invoice_card', iid=inv.id) }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="on" value="{{ '0' if card.on else '1' }}">
+        <button class="btn ghost small full" data-busy="Saving…">Turn {{ 'off' if card.on else 'on' }} card payments</button>
+      </form>
+      {% if card.on and inv.status != 'draft' %}<p class="small muted" style="margin-top:.5rem">A client who already opened the card checkout can still finish it.</p>{% endif %}
+    </div></details>
+    {% endif %}
     {% if 'record_payment' in acts %}
     {% if inv.status == 'draft' %}<details class="more" id="record"><summary>Record a payment</summary><div class="inner">{% else %}<div class="card" id="record"><h2>Record a payment</h2>{% endif %}
       <form method="post" action="{{ url_for('payment_add', iid=inv.id) }}" class="stack">

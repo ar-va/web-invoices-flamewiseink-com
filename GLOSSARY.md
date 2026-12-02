@@ -60,6 +60,10 @@ _Avoid_: Reminder template, schedule
 What card payments cost the studio, as a percentage included in every amount typed on an Invoice: prices, shipping, the discount and lines below $0. Fixed when the Invoice or Recurring billing is made. Clients see the amounts with it, not a separate line, and pay without it by e-Transfer: e-Transfer is the typed amounts + tax, card is that plus the percentage. A deposit already paid is a Payment, not a line below $0.
 _Avoid_: Markup, price increase, surcharge, card fee
 
+**Card payments**:
+Whether the Client can pay online with Helcim. Offered in Settings for everyone, then on or off for each Invoice and each Recurring billing. Off: the Client pays by e-Transfer and there's no Card cost, so the total is what an e-Transfer costs.
+_Avoid_: Online payments, Helcim toggle
+
 **e-Transfer discount**:
 What a Client saves by paying the rest of an Invoice by e-Transfer: the Card cost and the tax on it, plus an optional extra percentage off the price before tax. It settles the Invoice but isn't a Payment: no money was received for it. The tax inside it is credited in Reports on the day of the Payment; the extra percentage leaves the tax as invoiced.
 _Avoid_: Cash discount, rebate, credit

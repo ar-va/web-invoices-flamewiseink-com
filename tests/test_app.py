@@ -2300,3 +2300,90 @@ A.today = real_today_
 with A.app.app_context(): A.x("ALTER TABLE recurring DROP COLUMN repeat"); A.x("ALTER TABLE items DROP COLUMN ship_base_cents"); A.x("ALTER TABLE invoices DROP COLUMN discount_base_cents"); A.x("ALTER TABLE invoices DROP COLUMN ship_base_cents")
 A.bootstrap(); A.bootstrap(); assert plan_row(R1_)["repeat"] is None and "Every month, the 1st to the end of the month" in get(f"/billing/{R1_}") and get("/billing") and get(f"/invoices/{v_[0]['id']}/edit")
 print("SCHEDULE TESTS PASSED")
+
+# --- Card payments on or off for one invoice or recurring billing: what an e-Transfer costs never changes ---
+with A.app.app_context(): A.save_settings({"card_cost": "3", "etransfer_discount": "0", "helcim_enabled": "1", "helcim_fee": "0", "helcim_default": "1", "etransfer_enabled": "1", "smtp_host": ""})
+os.environ["HELCIM_API_TOKEN"] = "t"
+CP_ = dict(items=(("A", "1", "100", "1"),), ship_form="")
+def cp_invoice(sent=True, **f):
+    i = ship_invoice(**dict(CP_, **f))
+    if sent: post(f"/invoices/{i}/status", {"action": "sent"})
+    return i
+def switch(i, on, cl_=None): return (cl_ or c).post(f"/invoices/{i}/card", data={"_csrf": csrf((cl_ or c).get("/").get_data(as_text=True)), "on": on})
+def start_(i):
+    with mock.patch.object(A, "_helcim_initialize", lambda p_: (mock.Mock(status_code=200), {"checkoutToken": "ck" + os.urandom(4).hex(), "secretToken": "s"})): return anon.post(f"/i/{row(i)['token']}/helcim/start", json={})
+def offers_card(i): h_ = page_of(i); return 'id="pay-card"' in h_
+# on the form: ticked follows Settings, unticked has no card cost, everywhere the client looks
+assert re.search(r'id="card_payments"[^>]*checked', get("/invoices/new")) and "how can they pay" in get("/invoices/new")
+on_, off_ = cp_invoice(card_form="1", card_payments="1", card_cost="3"), cp_invoice(card_form="1", card_cost="3")
+assert (row(on_)["total_cents"], row(on_)["card_payments"], offer_of(on_)) == (11639, 1, (339, 11300)) and (row(off_)["total_cents"], row(off_)["card_payments"], row(off_)["card_cost"], offer_of(off_)) == (11300, 0, "0", (0, 11300))
+assert offers_card(on_) and not offers_card(off_) and "helcim-pay/services" in page_of(on_) and "helcim" not in page_of(off_).lower().replace('data-', '') and "initHelcimPay();" not in page_of(off_)
+assert start_(on_).status_code == 200 and start_(off_).status_code == 404 and "e-Transfer" in start_(off_).get_json()["error"]
+pdf_txt = lambda i: str(pdf_of(f"/i/{row(i)['token']}/pdf", anon)[0])
+assert "credit or debit card" in pdf_txt(on_) and "credit or debit card" not in pdf_txt(off_) and "credit or debit card" not in page_of(off_) and "or online" in get(f"/invoices/{on_}/email-preview") and "or online" not in get(f"/invoices/{off_}/email-preview")
+assert "Send $113.00 to" in get(f"/invoices/{off_}/email-preview") and 'data-value="113.00"' in page_of(off_) and "Save" not in page_of(off_).split("pay-options")[1].split("</section>")[0]
+# a form without the switch (an open tab from before): new ones follow Settings, editing keeps it
+assert row(cp_invoice())["card_payments"] == 1
+sedit(off_, **{"item_desc": ["A"], "item_qty": ["1"], "item_price": ["100"], "item_taxable": ["1"], "ship_form": "", "card_cost": "3"}); assert (row(off_)["card_payments"], row(off_)["total_cents"]) == (0, 11300)
+ed_ = get(f"/invoices/{off_}/edit"); assert not re.search(r'id="card_payments"[^>]*checked', ed_) and 'id="card_cost" value="3"' in ed_ and 'data-off="0"' in ed_
+one_ = {"item_desc": ["A"], "item_qty": ["1"], "item_price": ["100"], "item_taxable": ["1"], "ship_form": "", "card_form": "1"}
+sedit(off_, **dict(one_, card_payments="1", card_cost="3")); assert (row(off_)["card_payments"], row(off_)["total_cents"]) == (1, 11639) and offers_card(off_) and any("Card payments turned on by" in e for e in events(off_))
+sedit(off_, **dict(one_, card_cost="3")); assert (row(off_)["card_payments"], row(off_)["total_cents"]) == (0, 11300)
+# the switch on the invoice page
+i = cp_invoice(discount="10", **{"ship_form": "1", "ship": "1", "ship_cost": "20", "ship_taxable": "on"}); t_on, due_ = row(i)["total_cents"], offer_of(i)[1]; h_ = get(f"/invoices/{i}")
+assert 'id="card-payments"' in h_ and "Turn off card payments" in h_ and f"the total becomes ${due_/100:,.2f}" in h_ and h_.split("<main")[1].split("</main>")[0].count('data-busy="Saving…">Turn') == 1
+switch(i, "0"); assert (row(i)["total_cents"], row(i)["card_cost"], row(i)["status"], offer_of(i)) == (due_, "0", "sent", (0, due_)) and not offers_card(i) and any(f"turned off by" in e and "→" in e for e in events(i)) and "Card payments are off for this invoice" in get(f"/invoices/{i}")
+was_ = money_of(i); n_ = len(events(i)); switch(i, "0"); assert money_of(i) == was_ and len(events(i)) == n_                          # pressed twice
+assert f"Turned on, the total becomes ${t_on/100:,.2f}. By e-Transfer it stays ${due_/100:,.2f}" in get(f"/invoices/{i}")
+switch(i, "1"); assert (row(i)["total_cents"], offer_of(i)[1], row(i)["card_cost_was"]) == (t_on, due_, None) and offers_card(i)
+# it comes back with the card cost it had: its own, or none if it was made before there was one
+i = cp_invoice(card_cost="5"); t_ = row(i)["total_cents"]; switch(i, "0"); assert 'id="card_cost" value="5"' in get(f"/invoices/{i}/edit"); switch(i, "1"); assert (row(i)["card_cost"], row(i)["total_cents"]) == ("5", t_)
+i = cp_invoice(card_cost="5"); sedit(i, **dict(one_, card_cost="5")); assert row(i)["total_cents"] == 11300; switch(i, "1"); assert (row(i)["card_cost"], row(i)["total_cents"]) == ("5", t_)          # turned off on the form
+i = cp_invoice(card_cost="3", etransfer_discount="2"); due_ = offer_of(i)[1]; switch(i, "0"); assert row(i)["etransfer_discount"] == "2" and offer_of(i)[1] == due_; switch(i, "1"); assert offer_of(i)[1] == due_      # the extra discount stays
+i = cp_invoice(card_form="1")
+with A.app.app_context(): A.save_settings({"helcim_fee": "1"})
+switch(i, "1"); assert row(i)["total_cents"] == 11300 and offers_card(i)                                         # with Helcim's own fee on: never both
+with A.app.app_context(): A.save_settings({"helcim_fee": "0"})
+i = cp_invoice(card_cost="0", etransfer_discount="3"); switch(i, "0"); assert (row(i)["total_cents"], offer_of(i)) == (11300, (300, 11000)); switch(i, "1"); assert row(i)["total_cents"] == 11300
+i = cp_invoice(card_form="1", sent=False); switch(i, "1"); assert (row(i)["total_cents"], row(i)["status"]) == (11639, "draft")                     # made without: Settings' card cost
+# something was paid: only the button goes, amounts stay, and editing something else keeps them
+i = cp_invoice(); payit(i, "50", "Cash"); was_ = (money_of(i), offer_of(i)); switch(i, "0"); assert (money_of(i), offer_of(i)) == was_ and not offers_card(i) and "the total becomes" not in get(f"/invoices/{i}")
+assert 'data-off="3"' in get(f"/invoices/{i}/edit"); sedit(i, **dict(one_, notes="Hi")); assert money_of(i) == was_[0] and row(i)["card_cost"] == "3"; switch(i, "1"); assert money_of(i) == was_[0] and offers_card(i)
+# a checkout that was already open still counts when it's paid
+i = cp_invoice(); start_(i); ck_ = None
+with A.app.app_context(): ck_ = A.q("SELECT * FROM helcim_sessions WHERE invoice_id=? ORDER BY id DESC", (i,), one=True)
+switch(i, "0")
+with mock.patch.object(A, "card_ready", lambda inv: (_ for _ in ()).throw(AssertionError("asked while confirming"))): r_ = anon.post(f"/i/{row(i)['token']}/helcim/confirm", json={"checkoutToken": ck_["checkout_token"], "eventMessage": "{}"})
+assert r_.status_code != 404 and r_.is_json
+# who may, and when there's nothing to switch
+i = cp_invoice(); assert switch(i, "0", other).status_code == 403 and row(i)["card_payments"] == 1 and c.post(f"/invoices/{i}/card", data={"on": "0"}).status_code == 400
+payit(i, "113.00"); assert 'id="card-payments"' not in get(f"/invoices/{i}"); i = cp_invoice(); post(f"/invoices/{i}/status", {"action": "void"}); assert 'id="card-payments"' not in get(f"/invoices/{i}"); switch(i, "0"); assert row(i)["card_payments"] == 1
+# copies keep it; Settings' list leaves it out; the preview shows it
+i = cp_invoice(card_form="1"); cp_ = int(post(f"/invoices/{i}/duplicate", {}).headers["Location"].split("/")[-2]); assert (row(cp_)["card_payments"], row(cp_)["total_cents"], row(cp_)["card_cost"]) == (0, 11300, "0")
+assert row(cp_)["number"] + "</a>" not in get("/settings").split('id="no-card-cost"')[-1].split("</div>")[0] or 'id="no-card-cost"' not in get("/settings")
+post("/settings/card-cost", {}); assert row(cp_)["total_cents"] == 11300
+j_ = json.loads(post("/invoices/preview", dict(PV_, card_form="1"), code=200).get_data()); assert j_["total"] == "$113.00" and "pay-card" not in j_["page"]
+# recurring billing: its invoices follow it
+rb_ = dict(WK_, start_date=A.today().isoformat(), repeat="1m", card_form="1"); R9_ = int(post("/billing/new", rb_).headers["Location"].split("?")[0].split("/")[-1]); v_ = made_by(R9_)
+assert (plan_row(R9_)["card_payments"], plan_row(R9_)["card_cost"]) == (0, "0") and (v_[0]["total_cents"], v_[0]["card_payments"]) == (11300, 0) and not offers_card(v_[0]["id"]) and "Card payments are off: e-Transfer only" in get(f"/billing/{R9_}") and 'id="card_cost" value="3"' in get(f"/billing/{R9_}/edit")
+post(f"/billing/{R9_}/edit", {k_: x_ for k_, x_ in rb_.items() if k_ != "card_form"}); assert plan_row(R9_)["card_payments"] == 0
+post("/settings/card-cost", {}); assert plan_row(R9_)["card_cost"] == "0" and f'href="/billing/{R9_}"' not in get("/settings")
+post(f"/billing/{R9_}/edit", dict(rb_, card_payments="1")); assert (plan_row(R9_)["card_payments"], plan_row(R9_)["card_cost"]) == (1, "3") and made_by(R9_)[0]["card_payments"] == 0; post(f"/billing/{R9_}/status", {"action": "stop"})
+# Settings: off for new ones; a Settings page from before doesn't change it; Helcim off for everyone hides the switch
+post("/settings", dict(base, card_cost="3", helcim_default_form="1")); assert not re.search(r'id="card_payments"[^>]*checked', get("/invoices/new")) and not re.search(r'id="card_payments"[^>]*checked', get("/billing/new")) and row(cp_invoice())["card_payments"] == 0 and "On for new invoices" in get("/settings")
+post("/settings", dict(base, card_cost="3"));
+with A.app.app_context(): assert A.settings()["helcim_default"] == "0"
+post("/settings", dict(base, card_cost="3", helcim_default_form="1", helcim_default="on")); assert row(cp_invoice())["card_payments"] == 1
+i = cp_invoice(card_form="1", card_payments="1")
+with A.app.app_context(): A.save_settings({"helcim_enabled": "0"})
+assert 'id="card_payments"' not in get("/invoices/new") and 'id="card-payments"' not in get(f"/invoices/{i}") and not offers_card(i) and start_(i).status_code == 404
+# no way left to pay online: the client is told to write
+with A.app.app_context(): A.save_settings({"helcim_enabled": "1", "etransfer_enabled": "0"})
+i = cp_invoice(card_form="1"); assert "we'll tell you how" in page_of(i) and "e-Transfer is off in Settings too" in get("/invoices/new") and "which is off in Settings too" in get(f"/invoices/{i}")
+with A.app.app_context(): A.save_settings({"etransfer_enabled": "1"})
+# a database from before: on
+i = cp_invoice()
+with A.app.app_context():
+    for t_, k_ in (("invoices", "card_payments"), ("invoices", "card_cost_was"), ("recurring", "card_payments")): A.x(f"ALTER TABLE {t_} DROP COLUMN {k_}")
+A.bootstrap(); A.bootstrap(); assert offers_card(i) and re.search(r'id="card_payments"[^>]*checked', get(f"/invoices/{i}/edit")) and "Card payments are off" not in get(f"/billing/{R9_}")
+print("CARD PAYMENTS SWITCH TESTS PASSED")

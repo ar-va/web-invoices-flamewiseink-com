@@ -3,7 +3,7 @@
 {% block share_title %}{{ 'Your invoice is being updated' if updating else 'Your invoice is ready' }}{% endblock %}
 {% block body_class %}public{% endblock %}
 {% block main_class %}client{% endblock %}
-{% block head %}{% if helcim_ready() and not updating %}<script src="https://secure.helcim.app/helcim-pay/services/start.js"></script>{% endif %}{% endblock %}
+{% block head %}{% if card_ready(inv) and not updating %}<script src="https://secure.helcim.app/helcim-pay/services/start.js"></script>{% endif %}{% endblock %}
 {% macro banner(line) %}
 <header class="client-banner no-print">
   <div class="client-wrap">
@@ -104,7 +104,7 @@
       </div>
     </div>
     {% endif %}
-    {% if helcim_ready() %}
+    {% if card_ready(inv) %}
     <div class="pay-option by-card">
       <div>
         <h2>{{ 'Card or bank payment' if s.helcim_fee == '1' else 'Credit or debit card' }}</h2>
@@ -120,6 +120,9 @@
       </div>
     </div>
     {% endif %}
+    {% if s.etransfer_enabled != '1' and not card_ready(inv) %}
+    <div class="pay-option first"><h2>How to pay</h2><p>{% if s.business_email %}Write to <a href="mailto:{{ s.business_email }}?subject=Invoice%20{{ inv.number|urlencode }}">{{ s.business_email }}</a> and we'll tell you how.{% else %}Ask us how you can pay this invoice.{% endif %}</p></div>
+    {% endif %}
   </div>
 </section>
 {% endif %}
@@ -134,4 +137,4 @@
 </div>
 {% endif %}
 {% endblock %}
-{% block scripts %}{% if helcim_ready() and not updating %}<script>initHelcimPay();</script>{% endif %}{% endblock %}
+{% block scripts %}{% if card_ready(inv) and not updating %}<script>initHelcimPay();</script>{% endif %}{% endblock %}

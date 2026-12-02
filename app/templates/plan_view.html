@@ -53,6 +53,7 @@
       <ul class="plain small">
         {% for it in items %}<li>{{ it.description }} · {{ it.qty|qty }} × {{ it.unit_cents|money }}{% if not it.taxable %} <span class="muted">(no {{ r.tax_name or 'tax' }})</span>{% endif %}</li>{% endfor %}
         {% if r.discount_cents %}<li>Discount −{{ r.discount_cents|money }}</li>{% endif %}
+        {% if helcim_ready() and not card_on(r) %}<li class="muted">Card payments are off: e-Transfer only</li>{% endif %}
         {% if r.card_cost and r.card_cost != '0' %}<li class="muted">Prices include the {{ r.card_cost }}% card cost</li>{% endif %}
         {% if r.etransfer_discount and r.etransfer_discount != '0' %}<li class="muted">{{ r.etransfer_discount }}% extra off by e-Transfer</li>{% endif %}
         {% if r.card_cost and r.card_cost != '0' %}<li>By e-Transfer <strong>{{ plan_total(r, false)|money }}</strong></li><li>By card <strong>{{ plan_total(r)|money }}</strong> <span class="muted">both incl. {{ r.tax_name or 'tax' }} {{ r.tax_rate|qty }}%</span></li>
